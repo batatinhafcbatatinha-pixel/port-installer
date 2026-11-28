@@ -10,7 +10,7 @@ using System.Windows.Forms;
 
 namespace PortLauncher {
 
-enum Glyph { Disc, FolderAdd, Refresh, Play, Stop, Install, Gear, Box, List, Grid, Log, Update, Search, Folder, Image, Close, ChevronDown, ChevronUp }
+enum Glyph { Disc, FolderAdd, Refresh, Play, Stop, Install, Gear, Box, List, Grid, Log, Update, Search, Folder, Image, Close, ChevronDown, ChevronUp, Gamepad }
 
 static class Glyphs {
   // A line icon in a square box (24 units drawn into r).
@@ -107,6 +107,11 @@ static class Glyphs {
           break;
         case Glyph.ChevronUp:
           g.DrawLines(p, new[] { new PointF(7, 14), new PointF(12, 9), new PointF(17, 14) });
+          break;
+        case Glyph.Gamepad:   // a controller: the body, the direction cross at the left, two buttons at the right
+          using (var path = Theme.Round(new RectangleF(2.5f, 7, 19, 11), 5.5f)) g.DrawPath(p, path);
+          g.DrawLine(p, 6, 12.5f, 10, 12.5f); g.DrawLine(p, 8, 10.5f, 8, 14.5f);
+          g.FillEllipse(b, 14, 12.7f, 2.4f, 2.4f); g.FillEllipse(b, 16.7f, 10, 2.4f, 2.4f);
           break;
       }
     }
@@ -766,7 +771,8 @@ sealed class CoverView : Control {
   }
 }
 
-// Folder picker that can take several folders at once (the Vista+ file dialog in folder mode).
+// Every folder question of the launcher: Explorer's own window in folder mode (the Vista+ file dialog), where a path
+// can be typed or pasted, for one folder or several at once. The old tree-only window is only the fallback.
 static class FolderPicker {
   [ComImport, Guid("DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7")] class FileOpenDialogCom { }
   [ComImport, Guid("d57c7288-d4ad-4768-be02-9d969532d960"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -786,22 +792,39 @@ static class FolderPicker {
   [ComImport, Guid("b63ea76d-1f85-456f-a19c-48159efa858b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
   interface IShellItemArray { void BindToHandler(); void GetPropertyStore(); void GetPropertyDescriptionList(); void GetAttributes(); void GetCount(out uint n); void GetItemAt(uint i, out IShellItem item); void EnumItems(); }
 
-  public static List<string> Pick(IWin32Window owner, string title) {
+  [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
+  static extern void SHCreateItemFromParsingName([MarshalAs(UnmanagedType.LPWStr)] string path, IntPtr bindContext, ref Guid iid,
+                                                 [MarshalAs(UnmanagedType.Interface)] out IShellItem item);
+
+  // The Explorer window (address bar and "Folder:" box take a typed or pasted path), opened in start when it exists.
+  static List<string> Show(IWin32Window owner, string title, string start, bool many) {
     var list = new List<string>();
     try {
       var dlg = (IFileOpenDialog)new FileOpenDialogCom();
-      dlg.SetOptions(0x20 | 0x40 | 0x200 | 0x800);   // PICKFOLDERS | FORCEFILESYSTEM | ALLOWMULTISELECT | PATHMUSTEXIST
+      dlg.SetOptions(0x20 | 0x40 | 0x800 | (many ? 0x200u : 0u));   // PICKFOLDERS | FORCEFILESYSTEM | PATHMUSTEXIST | ALLOWMULTISELECT
       dlg.SetTitle(title);
+      try {
+        if (!string.IsNullOrEmpty(start) && System.IO.Directory.Exists(start)) {
+          var iid = typeof(IShellItem).GUID;
+          SHCreateItemFromParsingName(System.IO.Path.GetFullPath(start), IntPtr.Zero, ref iid, out var folder);
+          dlg.SetFolder(folder);
+        }
+      } catch (Exception) { }   // it opens where Windows remembers instead
       if (dlg.Show(owner?.Handle ?? IntPtr.Zero) != 0) return list;
       dlg.GetResults(out var items);
       items.GetCount(out uint n);
       for (uint i = 0; i < n; ++i) { items.GetItemAt(i, out var item); item.GetDisplayName(0x80058000, out string path); list.Add(path); }
       return list;
     } catch (Exception) {
-      using (var d = new FolderBrowserDialog { Description = title }) if (d.ShowDialog(owner) == DialogResult.OK) list.Add(d.SelectedPath);
+      using (var d = new FolderBrowserDialog { Description = title, SelectedPath = start ?? "" }) if (d.ShowDialog(owner) == DialogResult.OK) list.Add(d.SelectedPath);
       return list;
     }
   }
+
+  public static List<string> Pick(IWin32Window owner, string title) => Show(owner, title, null, true);
+
+  // One folder, or null when the window is closed without choosing.
+  public static string PickOne(IWin32Window owner, string title, string start = null) => Show(owner, title, start, false).FirstOrDefault();
 }
 
 }

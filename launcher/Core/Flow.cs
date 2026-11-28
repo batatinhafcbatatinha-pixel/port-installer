@@ -96,7 +96,7 @@ static class Texts {
     if (e.NoRuntime) return L.T("SEM VERSÃO PARA ", "NO VERSION FOR ") + OS.Name.ToUpperInvariant();
     if (e.NeedsRecomp) return e.Known != null ? L.T("BAIXAR ", "GET ") + e.Known.Folder.ToUpperInvariant() : L.T("SEM RECOMPILADOR", "NO RECOMPILER");
     if (e.Unsupported) return L.T("AINDA SEM SUPORTE", "NOT SUPPORTED YET");
-    if (e.NoProfile) return L.T("MONTAR (GENÉRICO)", "BUILD (GENERIC)");
+    if (e.NoProfile) return L.T("RECOMPILAR", "RECOMPILE");
     switch (e.State) {
       case EntryState.Ready: return L.T("JOGAR", "PLAY");
       case EntryState.HasDisc: return L.T("INSTALAR E MONTAR", "INSTALL AND BUILD");
@@ -104,16 +104,6 @@ static class Texts {
       default: return lib ? L.T("ESCOLHER O DISCO...", "CHOOSE THE DISC...") : L.T("INSTALAR", "INSTALL");
     }
   }
-
-  // The question before building a disc with no profile through the recompiler's generic path. ps2: PS2Recomp also
-  // translates, while the game runs, the code the analysis missed (the next build includes it).
-  public static string GenericAsk(string recomp, string disc, bool ps2) =>
-      L.T($"Este disco ({disc}) não tem um perfil em {recomp}.\n\nDá para tentar montar mesmo assim com o caminho genérico, que serve para qualquer jogo: " +
-          "ele analisa o seu disco, traduz o jogo inteiro e compila. Jogos sem perfil podem não funcionar ou parar em algum ponto" +
-          (ps2 ? "; o que faltar é traduzido enquanto você joga e entra na próxima montagem" : "") + ".\n\nTentar?",
-          $"This disc ({disc}) has no profile in {recomp}.\n\nThe generic path, which works for any game, can still try: " +
-          "it analyses your disc, translates the whole game and compiles it. Games without a profile may not work or may stop somewhere" +
-          (ps2 ? "; whatever is missing is translated while you play and goes into the next build" : "") + ".\n\nTry it?");
 
   public static string NoRuntimeNote(GameEntry e) {
     string who = e.Recomp?.Name ?? e.Known?.Name ?? Consoles.Name(e.Console);
@@ -136,8 +126,8 @@ static class Texts {
       return L.T($"O {e.Recomp?.Name} ainda não tem este jogo. Atualizações do recompilador podem trazer suporte (menu Atualizações).",
                  $"{e.Recomp?.Name} does not have this game yet. Recompiler updates may add it (Updates menu).");
     if (e.NoProfile)
-      return L.T("Este disco não tem perfil neste recompilador. O caminho genérico tenta montar qualquer jogo; pode não funcionar ou parar em algum ponto.",
-                 "This disc has no profile in this recompiler. The generic path tries to build any game; it may not work or may stop somewhere.");
+      return L.T("Recompilar analisa o seu disco, traduz o jogo inteiro e compila. Serve para qualquer jogo; alguns podem não funcionar ou parar em algum ponto.",
+                 "Recompile analyses your disc, translates the whole game and compiles it. It works for any game; some may not work or may stop somewhere.");
     switch (e.State) {
       case EntryState.Ready: return cfg.PcMenu
           ? L.T("No jogo, F1 (ou Back+Start no controle) abre as mesmas configurações do PC.", "In the game, F1 (or Back+Start on a controller) opens the same PC settings.")
@@ -187,6 +177,38 @@ static class Texts {
   }
 }
 
+// How many compile jobs a recompilation runs at once (Settings > Recompilation workers; launcher.ini "workers").
+// The setup gets the choice as PORT_WORKERS ("auto" or a number; setup/port_workers.py describes what it does with
+// it) and, for a number, also as its jobs option, which setup scripts from before PORT_WORKERS understand.
+static class Workers {
+  public const int Auto = -1;      // a monitor follows the free RAM and the CPU while the build runs and adds or removes jobs
+  public const int Default = 0;    // the setup's own count, taken once from the cores and the free RAM
+  public const string Variable = "PORT_WORKERS";
+
+  public static int Cores => Math.Max(1, Environment.ProcessorCount);
+  public static int Saved { get { int v = Prefs.Int("workers", Default); return v < Auto ? Default : Math.Min(v, 256); } }
+  public static void Save(int value) => Prefs.Set("workers", value);
+
+  // The counts offered: each one up to 8, then the even ones up to 16, then every fourth, and the PC's core count.
+  public static List<int> Choices() => Choices(Cores);
+  public static List<int> Choices(int cores) {
+    var list = new List<int>();
+    for (int n = 1; n <= cores; n += n < 8 ? 1 : n < 16 ? 2 : 4) list.Add(n);
+    if (list[list.Count - 1] != cores) list.Add(cores);
+    return list;
+  }
+
+  public static string Label(int n) => n == 1 ? "1 worker" : n + " workers" + (n == Cores ? L.T(" (todos os núcleos)", " (every core)") : "");
+
+  public static string Args(bool sh) => Saved > 0 ? (sh ? " --jobs " : " -Jobs ") + Saved : "";
+
+  public static void Env(System.Collections.Specialized.StringDictionary env) {
+    int v = Saved;
+    if (v == Default) env.Remove(Variable);
+    else env[Variable] = v == Auto ? "auto" : v.ToString(System.Globalization.CultureInfo.InvariantCulture);
+  }
+}
+
 // Starting the setup script and the game.
 static class Runner {
   // The setup of one game (recompiler mode: the shared script with -GameDir; a kit: its own tools/setup.ps1|sh).
@@ -204,8 +226,10 @@ static class Runner {
     }
     if (only != null) args += (sh ? " --only " : " -Only ") + only;
     if (source != null && (only == null || only == "game")) args += sh ? " --source " + OS.Quote(source) : $" -Source \"{source}\"";
+    args += Workers.Args(sh);
     var psi = OS.ScriptStart(script, args, root);
     psi.EnvironmentVariables["PORT_LAUNCHER"] = "1";
+    Workers.Env(psi.EnvironmentVariables);
     if (!OS.Windows) {
       psi.StandardOutputEncoding = psi.StandardErrorEncoding = new UTF8Encoding(false);
       psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8:replace";

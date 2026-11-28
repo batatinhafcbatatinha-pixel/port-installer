@@ -1,4 +1,4 @@
-// The launcher's look: one dark palette and controls drawn by us (Windows' own buttons, combo boxes,
+// The launcher's look: the colours of the chosen theme (Core/Palettes.cs) and controls drawn by us (Windows' own buttons, combo boxes,
 // sliders and tabs ignore dark colours: black text on dark, white borders).
 using System;
 using System.Collections.Generic;
@@ -15,9 +15,8 @@ static class Theme {
       Blue, BlueHover, Danger, DangerHover, Disabled, DisabledText, Link, Warn, Selection;
   public static bool Dark;
 
-  // "system" follows Windows (Settings > Personalization > Colors > app mode), else "dark" or "light".
-  public static string Mode = "system";
-  static string PrefFile => System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "port-launcher", "launcher.ini");
+  // "system" follows Windows (Settings > Personalization > Colors > app mode), else the id of a theme of Palettes.All.
+  public static string Mode = Palettes.System;
 
   public static bool SystemDark() {
     try {
@@ -26,38 +25,21 @@ static class Theme {
     } catch (Exception) { return false; }
   }
 
-  public static void Load() {
-    int m = Ini.Get(PrefFile, "launcher", "tema", 0);
-    Apply(m == 1 ? "dark" : m == 2 ? "light" : "system");
-  }
+  public static void Load() => Apply(Palettes.Saved());
+  public static void Save() => Palettes.Save(Mode);
 
-  public static void Save() {
-    System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(PrefFile));
-    Ini.Put(PrefFile, "launcher", "tema", Mode == "dark" ? 1 : Mode == "light" ? 2 : 0);
-  }
+  static Color C(int rgb) => Color.FromArgb(255, (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
 
+  // mode: "system" or the id of one of Palettes.All (Core/Palettes.cs); anything else is "system".
   public static void Apply(string mode) {
-    Mode = mode;
-    Dark = mode == "dark" || (mode == "system" && SystemDark());
-    if (Dark) {
-      Bg = Color.FromArgb(15, 17, 21); Surface = Color.FromArgb(24, 27, 33); Surface2 = Color.FromArgb(33, 37, 45);
-      Hover = Color.FromArgb(44, 49, 59); Border = Color.FromArgb(52, 58, 69);
-      Text = Color.FromArgb(240, 242, 245); Text2 = Color.FromArgb(198, 203, 212); Text3 = Color.FromArgb(150, 157, 170);
-      Accent = Color.FromArgb(70, 184, 110); AccentHover = Color.FromArgb(90, 205, 130); OnAccent = Color.FromArgb(8, 26, 15);
-      Blue = Color.FromArgb(64, 122, 230); BlueHover = Color.FromArgb(86, 142, 246);
-      Danger = Color.FromArgb(226, 92, 84); DangerHover = Color.FromArgb(240, 114, 106);
-      Disabled = Color.FromArgb(40, 44, 52); DisabledText = Color.FromArgb(118, 125, 137); Link = Color.FromArgb(118, 168, 248);
-      Warn = Color.FromArgb(230, 172, 62); Selection = Color.FromArgb(38, 70, 120);
-    } else {
-      Bg = Color.FromArgb(241, 243, 247); Surface = Color.White; Surface2 = Color.FromArgb(240, 242, 246);
-      Hover = Color.FromArgb(228, 232, 239); Border = Color.FromArgb(214, 219, 228);
-      Text = Color.FromArgb(20, 23, 29); Text2 = Color.FromArgb(62, 69, 81); Text3 = Color.FromArgb(102, 110, 124);
-      Accent = Color.FromArgb(28, 150, 80); AccentHover = Color.FromArgb(22, 132, 70); OnAccent = Color.White;
-      Blue = Color.FromArgb(38, 99, 214); BlueHover = Color.FromArgb(30, 86, 192);
-      Danger = Color.FromArgb(206, 62, 54); DangerHover = Color.FromArgb(186, 50, 44);
-      Disabled = Color.FromArgb(229, 232, 237); DisabledText = Color.FromArgb(146, 152, 164); Link = Color.FromArgb(30, 96, 210);
-      Warn = Color.FromArgb(196, 128, 18); Selection = Color.FromArgb(206, 224, 250);
-    }
+    Mode = Palettes.Known(mode) ? mode : Palettes.System;
+    var p = Palettes.Resolve(Mode, SystemDark());
+    Dark = p.Dark;
+    Bg = C(p.Bg); Surface = C(p.Surface); Surface2 = C(p.Surface2); Hover = C(p.Hover); Border = C(p.Border);
+    Text = C(p.Text); Text2 = C(p.Text2); Text3 = C(p.Text3);
+    Accent = C(p.Accent); AccentHover = C(p.AccentHover); OnAccent = C(p.OnAccent);
+    Blue = C(p.Blue); BlueHover = C(p.BlueHover); Danger = C(p.Danger); DangerHover = C(p.DangerHover);
+    Disabled = C(p.Disabled); DisabledText = C(p.DisabledText); Link = C(p.Link); Warn = C(p.Warn); Selection = C(p.Selection);
   }
 
   public static Font UI(float size, FontStyle style = FontStyle.Regular) => new Font("Segoe UI", size, style);

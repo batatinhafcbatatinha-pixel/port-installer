@@ -29,11 +29,8 @@ sealed partial class MainForm {
   async void DownloadRecomp(KnownRecomp k) {
     if (Busy || k == null) return;
     string parent = DefaultRecompParent();
-    using (var d = new FolderBrowserDialog { Description = L.T($"Onde guardar o {k.Name} (uma pasta {k.Folder} é criada dentro)", $"Where to keep {k.Name} (a {k.Folder} folder is created inside)"),
-                                             SelectedPath = Directory.Exists(parent) ? parent : "" }) {
-      if (d.ShowDialog(this) != DialogResult.OK) return;
-      parent = d.SelectedPath;
-    }
+    parent = FolderPicker.PickOne(this, L.T($"Onde guardar o {k.Name} (uma pasta {k.Folder} é criada dentro)", $"Where to keep {k.Name} (a {k.Folder} folder is created inside)"), parent);
+    if (parent == null) return;
     string target = Path.Combine(parent, k.Folder);
     SetLogVisible(true);
     log.Clear();
@@ -138,19 +135,18 @@ sealed class RecompsDialog : Form {
   static string Compact(string path) => path.Length <= 64 ? path : path.Substring(0, 18) + "..." + path.Substring(path.Length - 42);
 
   void Locate(KnownRecomp k) {
-    using (var d = new FolderBrowserDialog { Description = L.T("A pasta do ", "The folder of ") + k.Name }) {
-      if (d.ShowDialog(this) != DialogResult.OK) return;
-      Recomp r = null;
-      try { r = Recomp.Find(d.SelectedPath); } catch (Exception) { }
-      if (r == null || reg.Match(r)?.Id != k.Id) {
-        Dialog.Info(this, Text, L.T("Esta pasta não é do ", "This folder is not ") + k.Name + ".");
-        return;
-      }
-      reg.Remember(k.Id, r.Root);
-      reg.Installed[k.Id] = r;
-      Changed = true;
-      Fill();
+    string folder = FolderPicker.PickOne(this, L.T("A pasta do ", "The folder of ") + k.Name);
+    if (folder == null) return;
+    Recomp r = null;
+    try { r = Recomp.Find(folder); } catch (Exception) { }
+    if (r == null || reg.Match(r)?.Id != k.Id) {
+      Dialog.Info(this, Text, L.T("Esta pasta não é do ", "This folder is not ") + k.Name + ".");
+      return;
     }
+    reg.Remember(k.Id, r.Root);
+    reg.Installed[k.Id] = r;
+    Changed = true;
+    Fill();
   }
 }
 

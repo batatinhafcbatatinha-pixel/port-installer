@@ -15,8 +15,8 @@ static class Look {
       Blue, BlueHover, Danger, DangerHover, Disabled, DisabledText, Link, Warn, Selection;
   public static bool Dark;
 
-  // "system" follows the desktop's light/dark setting, else "dark" or "light" (launcher.ini "tema": 0, 1, 2 like Windows).
-  public static string Mode = "system";
+  // "system" follows the desktop's light/dark setting, else the id of a theme of Palettes.All (saved like Windows).
+  public static string Mode = Palettes.System;
 
   public static bool SystemDark() {
     try {
@@ -26,37 +26,21 @@ static class Look {
     return true;
   }
 
-  public static void Load() {
-    int m = Prefs.Int("tema", 0);
-    Apply(m == 1 ? "dark" : m == 2 ? "light" : "system");
-  }
+  public static void Load() => Apply(Palettes.Saved());
+  public static void Save() => Palettes.Save(Mode);
 
-  public static void Save() => Prefs.Set("tema", Mode == "dark" ? 1 : Mode == "light" ? 2 : 0);
+  static Color C(int rgb) => Color.FromRgb((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
 
-  static Color C(int r, int g, int b) => Color.FromRgb((byte)r, (byte)g, (byte)b);
-
+  // mode: "system" or the id of one of Palettes.All (launcher/Core/Palettes.cs); anything else is "system".
   public static void Apply(string mode) {
-    Mode = mode;
-    Dark = mode == "dark" || (mode == "system" && SystemDark());
-    if (Dark) {
-      Bg = C(15, 17, 21); Surface = C(24, 27, 33); Surface2 = C(33, 37, 45);
-      Hover = C(44, 49, 59); Border = C(52, 58, 69);
-      Text = C(240, 242, 245); Text2 = C(198, 203, 212); Text3 = C(150, 157, 170);
-      Accent = C(70, 184, 110); AccentHover = C(90, 205, 130); OnAccent = C(8, 26, 15);
-      Blue = C(64, 122, 230); BlueHover = C(86, 142, 246);
-      Danger = C(226, 92, 84); DangerHover = C(240, 114, 106);
-      Disabled = C(40, 44, 52); DisabledText = C(118, 125, 137); Link = C(118, 168, 248);
-      Warn = C(230, 172, 62); Selection = C(38, 70, 120);
-    } else {
-      Bg = C(241, 243, 247); Surface = Colors.White; Surface2 = C(240, 242, 246);
-      Hover = C(228, 232, 239); Border = C(214, 219, 228);
-      Text = C(20, 23, 29); Text2 = C(62, 69, 81); Text3 = C(102, 110, 124);
-      Accent = C(28, 150, 80); AccentHover = C(22, 132, 70); OnAccent = Colors.White;
-      Blue = C(38, 99, 214); BlueHover = C(30, 86, 192);
-      Danger = C(206, 62, 54); DangerHover = C(186, 50, 44);
-      Disabled = C(229, 232, 237); DisabledText = C(146, 152, 164); Link = C(30, 96, 210);
-      Warn = C(196, 128, 18); Selection = C(206, 224, 250);
-    }
+    Mode = Palettes.Known(mode) ? mode : Palettes.System;
+    var p = Palettes.Resolve(Mode, SystemDark());
+    Dark = p.Dark;
+    Bg = C(p.Bg); Surface = C(p.Surface); Surface2 = C(p.Surface2); Hover = C(p.Hover); Border = C(p.Border);
+    Text = C(p.Text); Text2 = C(p.Text2); Text3 = C(p.Text3);
+    Accent = C(p.Accent); AccentHover = C(p.AccentHover); OnAccent = C(p.OnAccent);
+    Blue = C(p.Blue); BlueHover = C(p.BlueHover); Danger = C(p.Danger); DangerHover = C(p.DangerHover);
+    Disabled = C(p.Disabled); DisabledText = C(p.DisabledText); Link = C(p.Link); Warn = C(p.Warn); Selection = C(p.Selection);
   }
 
   // ---- brushes, pens, fonts
@@ -111,7 +95,7 @@ static class Look {
       g.DrawRectangle(null, P(c, width), new RoundedRect(r.Deflate(width / 2), Math.Min(radius, Math.Min(r.Width, r.Height) / 2)));
 }
 
-enum Glyph { Disc, FolderAdd, Refresh, Play, Stop, Install, Gear, Box, List, Grid, Log, Update, Search, Folder, Image, Close, ChevronDown, ChevronUp }
+enum Glyph { Disc, FolderAdd, Refresh, Play, Stop, Install, Gear, Box, List, Grid, Log, Update, Search, Folder, Image, Close, ChevronDown, ChevronUp, Gamepad }
 
 static class Glyphs {
   // A line icon in a square box (24 units drawn into r), the same shapes as the Windows launcher.
@@ -221,6 +205,11 @@ static class Glyphs {
         break;
       case Glyph.ChevronUp:
         Lines(7, 14, 12, 9, 17, 14);
+        break;
+      case Glyph.Gamepad:   // a controller: the body, the direction cross at the left, two buttons at the right
+        RoundBox(2.5, 7, 19, 11, 5.5);
+        Line(6, 12.5, 10, 12.5); Line(8, 10.5, 8, 14.5);
+        Ellipse(14, 12.7, 2.4, 2.4, true); Ellipse(16.7, 10, 2.4, 2.4, true);
         break;
     }
   }

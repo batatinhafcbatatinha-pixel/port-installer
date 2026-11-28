@@ -177,7 +177,7 @@ sealed partial class MainWindow : Window {
     tbSettings.Click += (s, e) => ShowSettings();
     tbDeps = new ToolButton(Glyph.Box, L.T("Dependências", "Dependencies"), 92);
     tbDeps.Click += (s, e) => ShowDeps();
-    var tbPads = new ToolButton(Glyph.Gear, L.T("Controles", "Controllers"), 84);
+    var tbPads = new ToolButton(Glyph.Gamepad, L.T("Controles", "Controllers"), 84);
     tbPads.Click += (s, e) => ShowControllers();
     tbRecomps = new ToolButton(Glyph.Update, L.T("Recompiladores", "Recompilers"), 104);
     tbRecomps.Click += (s, e) => ShowRecomps();
@@ -517,8 +517,22 @@ sealed partial class MainWindow : Window {
     UpdateCounts();
     var r = registry;
     List<FoundDisc> result;
+    // Each disc shows up as the scan recognises it (at most a few redraws a second), not only when the scan ends.
+    var before = found;
+    var soFar = new List<FoundDisc>();
+    var shown = System.Diagnostics.Stopwatch.StartNew();
+    Action<FoundDisc> onFound = disc => {
+      List<FoundDisc> now;
+      lock (soFar) {
+        soFar.Add(disc);
+        if (shown.ElapsedMilliseconds < 300 && soFar.Count > 1) return;
+        shown.Restart();
+        now = DiscScanner.Merge(soFar, before);
+      }
+      Dispatcher.UIThread.Post(() => { if (cancel == scanCancel && scanning) { found = now; BuildEntries(); UpdateCounts(); } });
+    };
     try {
-      result = await Task.Run(() => DiscScanner.Scan(r, folders, path => Dispatcher.UIThread.Post(() => { if (!Busy) statusLeft.Text = L.T("Lendo ", "Reading ") + path; }), cancel.Token));
+      result = await Task.Run(() => DiscScanner.Scan(r, folders, path => Dispatcher.UIThread.Post(() => { if (!Busy) statusLeft.Text = L.T("Lendo ", "Reading ") + path; }), cancel.Token, onFound));
     } catch (OperationCanceledException) { return; }
     catch (Exception ex) { result = found; AppendLog("scan: " + ex.Message); }
     if (cancel != scanCancel) return;
@@ -597,28 +611,11 @@ sealed partial class MainWindow : Window {
     if (Busy || recomp == null || path == null) return;
     if (boot == null) recomp.Detect(path, out boot);
     if (boot == null) { await Dialog.Info(this, Title, L.T("Não foi possível ler este disco.", "This disc could not be read.")); return; }
-    bool xs = Recomp.XsTitle(path, out _) != null;
-    bool ps5 = xs || Recomp.Ps5Title(path, out _) != null;
-    bool yes = ps5
-        ? await Dialog.Ask(this, Title, L.T(
-            xs
-            ? $"Este jogo ({boot}) ainda não foi preparado.\n\nO {recomp.Name} monta o seu runtime (na primeira vez demora) e liga os arquivos do jogo " +
-              "no lugar, sem copiar nem alterar o dump. Jogos ainda podem não funcionar ou parar em algum ponto.\n\nPreparar?"
-            : $"Este jogo ({boot}) ainda não foi convertido.\n\nO {recomp.Name} converte o executável do seu dump para um programa do Windows " +
-            "(sem emulação) e liga os arquivos do jogo no lugar, sem copiar. Leva poucos minutos. Jogos ainda podem não funcionar ou parar em algum ponto.\n\nConverter?",
-            xs
-            ? $"This game ({boot}) has not been prepared yet.\n\n{recomp.Name} builds its runtime (the first time takes a while) and links the game files " +
-              "in place, without copying or changing the dump. Games may still not work or may stop somewhere.\n\nPrepare it?"
-            : $"This game ({boot}) has not been converted yet.\n\n{recomp.Name} converts your dump's executable into a Windows program " +
-            "(no emulation) and links the game files in place, without copying. It takes a few minutes. Games may still not work or may stop somewhere.\n\nConvert it?"),
-            L.T("Converter", "Convert"), L.T("Cancelar", "Cancel"))
-        : await Dialog.Ask(this, Title, Texts.GenericAsk(recomp.Name, boot, Recomp.BootExecutable(path) != null),
-            L.T("Tentar", "Try"), L.T("Cancelar", "Cancel"));
-    if (!yes) return;
+    // No question here: the button already says what it does, and the recompilation starts at once.
     string id = recomp.CreateGenericPort(path, boot);
     if (id == null) { await Dialog.Info(this, Title, L.T("Não foi possível ler este disco.", "This disc could not be read.")); return; }
     ReloadRecomp(id);
-    if (game?.Id == id) Install(path);
+    if (game?.Id == id) Install(path, false);
   }
 
   // ------------------------------------------------------------------ status
@@ -633,7 +630,7 @@ sealed partial class MainWindow : Window {
     tbPlay.IsEnabled = current && runnable && Installed && !busy;
     tbStop.IsEnabled = busy;
     tbInstall.IsEnabled = e != null && runnable && !busy && (current || e.NoProfile || e.NeedsRecomp);
-    tbInstall.Text = e != null && e.NeedsRecomp ? L.T("Baixar", "Get") : e != null && e.NoProfile ? L.T("Montar", "Build") : current && Installed ? L.T("Reparar", "Repair") : L.T("Instalar", "Install");
+    tbInstall.Text = e != null && e.NeedsRecomp ? L.T("Baixar", "Get") : e != null && e.NoProfile ? L.T("Recompilar", "Recompile") : current && Installed ? L.T("Reparar", "Repair") : L.T("Instalar", "Install");
     tbSettings.IsEnabled = current && runnable && !e.NoProfile;
     tbDeps.IsEnabled = current && runnable && !e.NoProfile;
     tbRecomps.IsEnabled = !busy;
@@ -786,7 +783,8 @@ sealed partial class MainWindow : Window {
 
   string DefaultInstallFolder() => Path.Combine(Texts.DefaultGamesFolder(), RepoName);
 
-  public async void Install(string source = null) {
+  // confirm: false starts without the question about what the setup is going to do (the Recompile button).
+  public async void Install(string source = null, bool confirm = true) {
     if (Busy) return;
     if (Current != null && !IsCurrent(Current)) return;
     if (Current != null && Current.NoRuntime) { await Dialog.Info(this, Current.Name, Texts.NoRuntimeNote(Current)); return; }
@@ -798,7 +796,7 @@ sealed partial class MainWindow : Window {
       if (parent == null) return;
       target = Path.Combine(parent, RepoName);
     }
-    if (!await Dialog.Ask(this, cfg.Game, Texts.InstallPlan(cfg, root == null, source, target), L.T("Instalar", "Install"), L.T("Cancelar", "Cancel"))) return;
+    if (confirm && !await Dialog.Ask(this, cfg.Game, Texts.InstallPlan(cfg, root == null, source, target), L.T("Instalar", "Install"), L.T("Cancelar", "Cancel"))) return;
     SetLogVisible(true);
     ClearLog();
     progress.Value = 0;
@@ -1025,7 +1023,7 @@ sealed partial class MainWindow : Window {
     var list = new List<MenuSpec>();
     list.Add(new MenuSpec(L.T("Jogar", "Play"), Play) { Enabled = current && runnable && Installed && !busy, Bold = true, GestureText = "Enter" });
     if (selected && e.NoProfile)
-      list.Add(new MenuSpec(L.T("Montar com o caminho genérico...", "Build with the generic path..."), () => AddGenericPort(e.Disc, e.Serial == null ? null : e.Game?.Id)) { Enabled = !busy && runnable });
+      list.Add(new MenuSpec(L.T("Recompilar", "Recompile"), () => AddGenericPort(e.Disc, e.Serial == null ? null : e.Game?.Id)) { Enabled = !busy && runnable });
     else
       list.Add(new MenuSpec(Installed && current ? L.T("Reparar / atualizar", "Repair / update") : L.T("Instalar e montar", "Install and build"), () => Install(e?.Disc)) { Enabled = selected && runnable && !busy });
     list.Add(new MenuSpec(SetupRunning ? L.T("Parar a instalação", "Stop the setup") : L.T("Fechar o jogo", "Close the game"), StopRunning) { Enabled = busy });

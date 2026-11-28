@@ -516,6 +516,86 @@ static class Tests {
     Equal(1, SettingsStore.Read(aa, cfg, port, null, ini, null), "and reads back as its choice");
   }
 
+  // ------------------------------------------------------------------ themes and workers
+
+  static void TestPalettesAreReadable() {
+    Check(Palettes.All.Count >= 10, "more than dark and light");
+    Equal(Palettes.All.Count, Palettes.All.Select(p => p.Id).Distinct().Count(), "theme ids are unique");
+    var bad = new List<string>();
+    void Note(bool ok, string what) { if (!ok) bad.Add(what); }
+    foreach (var p in Palettes.All) {
+      Note(p.Pt.Length > 0 && p.En.Length > 0, p.Id + " has a name in both languages");
+      foreach (int back in new[] { p.Bg, p.Surface, p.Surface2 }) {
+        Note(Palettes.Contrast(p.Text, back) >= 7, p.Id + ": text on its backgrounds " + Palettes.Contrast(p.Text, back).ToString("0.0"));
+        Note(Palettes.Contrast(p.Text3, back) >= 3.5, p.Id + ": hints on its backgrounds " + Palettes.Contrast(p.Text3, back).ToString("0.0"));
+      }
+      // Button labels are semibold and larger than body text: 3.5 is enough there.
+      Note(Palettes.Contrast(p.OnAccent, p.Accent) >= 3.5, p.Id + ": text on the accent " + Palettes.Contrast(p.OnAccent, p.Accent).ToString("0.0"));
+      Note(Palettes.Contrast(p.Accent, p.Surface) >= 3, p.Id + ": the accent on a card " + Palettes.Contrast(p.Accent, p.Surface).ToString("0.0"));
+      Note(Palettes.Contrast(p.Text, p.Selection) >= 4.5, p.Id + ": text on the selection " + Palettes.Contrast(p.Text, p.Selection).ToString("0.0"));
+      Note(Palettes.Contrast(p.Link, p.Surface) >= 3, p.Id + ": links on a card");
+      Note(p.Dark == Palettes.Luminance(p.Bg) < 0.2, p.Id + ": dark says what the background is");
+    }
+    if (bad.Count > 0) throw new Exception(string.Join("; ", bad));
+  }
+
+  static void TestThemeChoiceIsSaved() {
+    Equal(Palettes.System, Palettes.Saved(), "nothing saved yet");
+    Equal("dark", Palettes.Resolve(Palettes.System, true).Id, "system follows a dark desktop");
+    Equal("light", Palettes.Resolve("no-such-theme", false).Id, "an unknown id follows the system");
+    Palettes.Save("sepia");
+    Equal("sepia", Palettes.Saved(), "a named theme");
+    Equal(2, Prefs.Int("tema", -1), "a launcher from before the themes shows the nearest: light");
+    Palettes.Save("tokyo-night");
+    Equal(1, Prefs.Int("tema", -1), "and dark for a dark one");
+    Prefs.Set("theme", "");
+    Equal("dark", Palettes.Saved(), "the old setting alone still works");
+    Palettes.Save(Palettes.System);
+    Equal(Palettes.System, Palettes.Saved(), "back to the system");
+  }
+
+  static void TestWorkersChoice() {
+    Equal("1 2 3 4 5 6 7 8 10 12 14 16 20 24", string.Join(" ", Workers.Choices(24)), "counts offered on 24 cores");
+    Equal("1 2 3 4 5 6", string.Join(" ", Workers.Choices(6)), "six cores");
+    Equal("1 2 3 4 5 6 7 8 10 12 14 16 20 22", string.Join(" ", Workers.Choices(22)), "the core count closes the list");
+    var r = Recomp.Load(FakeRecomp());
+    var g = r.Games.First(x => x.Id == "py");
+    try {
+      Workers.Save(Workers.Default);
+      var psi = Runner.Setup(r, r.ConfigFor(g), g.Dir, null, null, null);
+      Check(!psi.Arguments.ToLowerInvariant().Contains("jobs") && !psi.EnvironmentVariables.ContainsKey(Workers.Variable), "default: the setup decides");
+      Workers.Save(6);
+      psi = Runner.Setup(r, r.ConfigFor(g), g.Dir, null, null, null);
+      Check(psi.Arguments.Contains(OS.Windows ? "-Jobs 6" : "--jobs 6"), "a number is the setup's jobs option: " + psi.Arguments);
+      Equal("6", psi.EnvironmentVariables[Workers.Variable], "and PORT_WORKERS");
+      Workers.Save(Workers.Auto);
+      psi = Runner.Setup(r, r.ConfigFor(g), g.Dir, null, null, null);
+      Check(!psi.Arguments.ToLowerInvariant().Contains("jobs"), "automatic: no fixed count");
+      Equal("auto", psi.EnvironmentVariables[Workers.Variable], "automatic: the monitor is asked for");
+    } finally { Workers.Save(Workers.Default); }
+  }
+
+  static void TestScanShowsDiscsAsItFindsThem() {
+    var a = new FoundDisc { Path = "/g/b.iso" };
+    var b = new FoundDisc { Path = "/g/a.iso" };
+    var old = new FoundDisc { Path = "/g/A.iso" };          // the same disc, from the scan before
+    var gone = new FoundDisc { Path = "/g/z.iso" };
+    var merged = DiscScanner.Merge(new[] { a, b }, new[] { old, gone });
+    Equal(3, merged.Count, "found so far plus what the scan has not reached");
+    Check(ReferenceEquals(merged[0], b) && ReferenceEquals(merged[1], a) && ReferenceEquals(merged[2], gone), "sorted by path, the new reading wins");
+    Equal(0, DiscScanner.Merge(new FoundDisc[0], null).Count, "nothing yet");
+    // A scan reports each disc while it runs.
+    string folder = Temp();
+    var seen = new List<string>();
+    var result = DiscScanner.Scan(RecompRegistry.Load(FakeRecomp()), new[] { folder }, null, default, d => seen.Add(d.Path));
+    Equal(result.Count, seen.Count, "every disc of the result was reported");
+  }
+
+  static void TestRecompileButton() {
+    var e = new GameEntry { NoProfile = true };
+    Equal(L.T("RECOMPILAR", "RECOMPILE"), Texts.Primary(e, true), "a disc without a profile");
+  }
+
   static void TestGameInstallSafePaths() {
     foreach (string bad in new[] { "../x", "a/../b", "CON", "a/NUL.txt", "a\\b", "/abs", "x:y", "trail." })
       try { GameInstall.SafePath(bad); throw new Exception("accepted " + bad); } catch (InvalidDataException) { }

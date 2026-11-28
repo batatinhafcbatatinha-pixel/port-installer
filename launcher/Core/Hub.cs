@@ -150,8 +150,10 @@ static class DiscScanner {
     "/proc", "/sys", "/dev", "/run", "/tmp", "/var", "/usr", "/etc", "/boot", "/snap", "/System", "/Library", "/private",
   };
 
-  // Every disc image (.iso) or extracted disc folder under the folders, with its console and game.
-  public static List<FoundDisc> Scan(RecompRegistry reg, IList<string> folders, Action<string> progress, CancellationToken cancel) {
+  // Every disc image (.iso) or extracted disc folder under the folders, with its console and game. onFound gets each
+  // disc as soon as it is recognised (on the scanning thread), so the library can show it before the scan ends.
+  public static List<FoundDisc> Scan(RecompRegistry reg, IList<string> folders, Action<string> progress, CancellationToken cancel,
+                                     Action<FoundDisc> onFound = null) {
     var cache = LoadCache(reg);
     var fresh = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
     var found = new List<FoundDisc>();
@@ -185,11 +187,24 @@ static class DiscScanner {
         if (console.Length == 0) continue;   // not a disc of a known console
         var recomp = reg.RecompForConsole(console);
         var game = recomp != null && id.Length > 0 ? recomp.Games.FirstOrDefault(x => x.Id == id) : null;
-        found.Add(new FoundDisc { Path = path, Console = console, Label = label.Length > 0 ? label : null, Recomp = recomp, Game = game, IsFolder = candidate.Value });
+        var disc = new FoundDisc { Path = path, Console = console, Label = label.Length > 0 ? label : null, Recomp = recomp, Game = game, IsFolder = candidate.Value };
+        found.Add(disc);
+        onFound?.Invoke(disc);
       }
     }
     SaveCache(reg, fresh);
-    return found.OrderBy(f => f.IsFolder).ThenBy(f => f.Path, StringComparer.OrdinalIgnoreCase).ToList();
+    return Sorted(found);
+  }
+
+  static List<FoundDisc> Sorted(IEnumerable<FoundDisc> discs) => discs.OrderBy(f => f.IsFolder).ThenBy(f => f.Path, StringComparer.OrdinalIgnoreCase).ToList();
+
+  // The library while a scan runs: the discs found so far, plus the ones of the scan before that this one has not
+  // reached yet (a rescan never empties the library on the way).
+  public static List<FoundDisc> Merge(IEnumerable<FoundDisc> soFar, IEnumerable<FoundDisc> before) {
+    var list = soFar.ToList();
+    var have = new HashSet<string>(list.Select(f => f.Path), StringComparer.OrdinalIgnoreCase);
+    if (before != null) list.AddRange(before.Where(f => !have.Contains(f.Path)));
+    return Sorted(list);
   }
 
   // (path, is a folder): .iso files, and folders that hold an extracted disc (not looked into further).

@@ -11,7 +11,10 @@ game in a panel at the right, the setup log at the bottom and a status bar.
 - **Game folders** (File > Add game folders, or drop a folder on the window): the launcher searches them and their
   subfolders for `.iso` images and extracted disc folders and recognises each game from the disc; a found disc is used
   by INSTALL without asking. Results are cached (`%LOCALAPPDATA%\port-launcher`), so a rescan (F5) only reads new or
-  changed images. PS2 discs without a profile show up too and can be built with the generic path.
+  changed images. Each disc shows up in the library as the scan recognises it (`DiscScanner.Scan` reports it through
+  `onFound`; the window redraws a few times a second with `DiscScanner.Merge`, which keeps the discs of the scan before
+  until the new one reaches them). Discs without a profile show up too: their button is **Recompile**, which builds
+  them with the recompiler's generic path and starts at once, without a question.
 - **Covers**: your own picture (Game > Choose cover), `games/<game>/cover.png|jpg`, the disc's icon (PSP `ICON0.PNG`), or,
   when View > Download covers is on, a picture by disc serial from the recompiler's `cover_url` (`{serial}` = `SLUS-12345`;
   PS2 default: the xlenore/ps2-covers collection, as PCSX2 uses). Without one, a tile is drawn from the name.
@@ -19,7 +22,40 @@ game in a panel at the right, the setup log at the bottom and a status bar.
   CI in the `nightly` pre-release); check on start, update the launcher automatically, and optionally update the
   recompiler (git pull for a clone, the source ZIP otherwise; stable follows its newest release when it has one).
 
+- **Themes** (View > Theme): the system's, dark, light and the named ones of `launcher/Core/Palettes.cs`. A named
+  theme is seven colours (`Palettes.Make`: accent, background, surface, raised, track, muted, text); the other
+  thirteen are derived. Add one there and it appears in both launchers' menus; the unit tests check that its text,
+  hints, accent, links and selection are readable. The choice is saved as `theme=<id>` in `launcher.ini`.
+- **Folder questions** (where to install, where to keep or find a recompiler, game folders): Explorer's own window in
+  folder mode (`FolderPicker` in `launcher/Widgets.cs`), where a path can be typed or pasted. Linux and macOS use the
+  desktop's file window (`Pickers` in `launcher-avalonia/Windows.cs`).
+- **Workers** (Settings > Recompilation workers), see below.
+
 PC settings and dependencies open in their own windows; the log is also in `games/<game>/setup-log.txt`.
+
+### Recompilation workers
+
+How many compile jobs a build runs at once. The choice is `workers` in `launcher.ini` (`Workers` in
+`launcher/Core/Flow.cs`) and reaches the setup as the environment variable `PORT_WORKERS`:
+
+| Choice | `PORT_WORKERS` | What the setup does |
+| --- | --- | --- |
+| Recompiler default | unset | One count for the whole build: `min(cores - 2, free RAM / gb_per_job)`, capped by `max_jobs` of `setup.json`. |
+| A number | `N` (and `-Jobs N` / `--jobs N`) | Exactly N jobs; `max_jobs` is not applied. |
+| Automatic | `auto` | Starts with the default count and runs each build step under the monitor of `setup/port_workers.py`. |
+
+The monitor holds a GNU make jobserver (a named semaphore on Windows, a named pipe elsewhere) and puts it in the
+step's `MAKEFLAGS`. Ninja 1.13+ and GNU make take their jobs from it when they are started without a jobs option.
+Every two seconds the monitor reads the CPU in use and the free RAM: it adds a worker when every worker is busy, the
+CPU is under 90% and the free RAM is above the reserve (8% of the RAM, at least 1.5 GB) plus one and a half times
+`gb_per_job`, at most one every six seconds; it takes workers away when the free RAM falls under the reserve. The
+most is the number of cores. Its lines in the log start with `workers:`.
+
+What a build step finds in its environment: `PORT_JOBS` (the count, or the count the build starts with),
+`PORT_WORKERS_AUTO=1` and `MAKEFLAGS` under the monitor. A recompiler's tool that starts CMake, Ninja or make takes
+its jobs option from `port_workers.parallel_args()` (empty under the monitor, `--parallel N` otherwise); a tool that
+passes a fixed jobs option anyway keeps working, with the starting count for the whole build. `{jobs}` in a
+`setup.json` step is still replaced by the count.
 
 ### PlayStation 5 (AnyPS5)
 
@@ -89,6 +125,8 @@ What differs from Windows:
 | `tools/make_bundle.py` | Builds a recompiler's player ZIP: source + `Launcher.exe` + Python (python-build-standalone, pinned) + CMake/Ninja (pins of `setup/setup_tools.py`), for a local build; releases no longer carry these bundles (each recompiler's own release workflow makes its ZIPs). |
 | `setup/setup.ps1`, `setup/setup_tools.py` | The install and build steps (shared by every port). `-GameDir` = one game folder, `-ToolsDir` = shared tools, `-Source` = the disc image; `-Only python\|buildtools\|tools\|game`. |
 | `setup/setup.sh`, `setup/setup_posix.py` | The same steps on Linux and macOS: `--game-dir`, `--tools-dir`, `--source`, `--only ...`, `--yes`. |
+| `launcher/Core/Palettes.cs` | The themes: every palette, the derivation of a palette from seven colours, the saved choice. Change here to add or retune a theme. |
+| `setup/port_workers.py` | Workers of a build: what a recompiler's tool reads (`jobs`, `parallel_args`, `auto`), the jobserver, and the monitor of free RAM and CPU (`decide` is the rule, `Monitor` applies it, `run` wraps one step). `python setup/port_workers.py status` prints what it reads from the PC. |
 | `launcher/Core/GameInstall.cs` | The launcher's own game-file installer (no window, no Python): the same work as `engine.py` (ISO 9660 / XDVDFS image or folder, SHA-256 check against `installer.json`, copy with read-back check, `.disc` index), byte for byte the same output. The launcher runs it before the setup, whose game step then finds the files in place. |
 | `installer.py`, `engine.py`, `media.py`, `layout.py` | Game-file installer for `Setup.cmd` run without the launcher: ISO 9660 (PS2) and XDVDFS (Xbox/360) or a folder, SHA-256 check against `installer.json`, progress, resume. `--source` starts at once. Under the launcher (`PORT_LAUNCHER=1`) the setup never opens it. |
 | `prepare_folder.py` | Sector layout for an extracted folder (`game_files/.disc/`), used by the PS2 runtime instead of an ISO. |
@@ -111,7 +149,7 @@ dotnet publish launcher-avalonia/Launcher.Avalonia.csproj -c Release -r osx-arm6
 bash tools/package_launcher.sh linux build/linux dist
 ```
 
-Test aids: `Launcher.exe --root <recomp> --game <id> --shot out.png [--shot-tab N] [--theme dark|light]` renders the window
+Test aids: `Launcher.exe --root <recomp> --game <id> --shot out.png [--shot-tab N] [--theme <id>]` (`dark`, `light` or any id of `Palettes.All`) renders the window
 to a PNG (tab 0 library, 1 dependencies, 2 log, 3 PC settings, 4 list view); `--detect <iso or folder> out.txt` writes the
 boot executable and the matching game; `--check-updates out.txt` writes what each update channel offers;
 `PORT_LAUNCHER_HOME=<folder>` keeps preferences, game folders and caches there instead of the user profile; `--left`

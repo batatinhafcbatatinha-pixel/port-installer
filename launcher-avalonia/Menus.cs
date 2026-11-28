@@ -56,6 +56,7 @@ sealed class Menus {
     new MenuSpec(L.T("Dependências...", "Dependencies..."), w.ShowDeps) { Gesture = G(Key.D) },
     new MenuSpec(L.T("Controles...", "Controllers..."), w.ShowControllers) { Gesture = G(Key.J) },
     MenuSpec.Separator,
+    new MenuSpec(L.T("Workers da recompilação", "Recompilation workers"), null) { Items = WorkersMenu },
     new MenuSpec(L.T("Idioma (Language)", "Language (Idioma)"), null) { Items = () => new List<MenuSpec> {
       new MenuSpec(L.T("Igual ao sistema", "Same as the system"), () => w.SetLanguage("system")) { Check = L.Mode == "system" },
       new MenuSpec("Português", () => w.SetLanguage("pt")) { Check = L.Mode == "pt" },
@@ -74,12 +75,34 @@ sealed class Menus {
     MenuSpec.Separator,
     new MenuSpec(L.T("Baixar capas da internet", "Download covers from the internet"), null) { Check = Prefs.Bool("online_covers", true), Toggled = on => { Prefs.Set("online_covers", on); w.ReloadCovers(); } },
     MenuSpec.Separator,
-    new MenuSpec(L.T("Tema", "Theme"), null) { Items = () => new List<MenuSpec> {
-      new MenuSpec(L.T("Igual ao sistema", "Same as the system"), () => w.SetTheme("system")) { Check = Look.Mode == "system" },
-      new MenuSpec(L.T("Escuro", "Dark"), () => w.SetTheme("dark")) { Check = Look.Mode == "dark" },
-      new MenuSpec(L.T("Claro", "Light"), () => w.SetTheme("light")) { Check = Look.Mode == "light" },
-    } },
+    new MenuSpec(L.T("Tema", "Theme"), null) { Items = ThemeMenu },
   };
+
+  // The system's own, dark and light first; the named themes (launcher/Core/Palettes.cs) after a line.
+  List<MenuSpec> ThemeMenu() {
+    var list = new List<MenuSpec> { new MenuSpec(L.T("Igual ao sistema", "Same as the system"), () => w.SetTheme(Palettes.System)) { Check = Look.Mode == Palettes.System } };
+    foreach (var p in Palettes.All) {
+      string id = p.Id;
+      list.Add(new MenuSpec(L.T(p.Pt, p.En), () => w.SetTheme(id)) { Check = Look.Mode == id });
+      if (id == "light") list.Add(MenuSpec.Separator);
+    }
+    return list;
+  }
+
+  // How many compile jobs the recompilation runs (Workers, launcher/Core/Flow.cs).
+  List<MenuSpec> WorkersMenu() {
+    int now = Workers.Saved;
+    var list = new List<MenuSpec> {
+      new MenuSpec(L.T("Automático (monitor de RAM e CPU)", "Automatic (RAM and CPU monitor)"), () => Workers.Save(Workers.Auto)) { Check = now == Workers.Auto },
+      new MenuSpec(L.T("Padrão do recompilador", "Recompiler default"), () => Workers.Save(Workers.Default)) { Check = now == Workers.Default },
+      MenuSpec.Separator,
+    };
+    foreach (int n in Workers.Choices()) {
+      int pick = n;
+      list.Add(new MenuSpec(Workers.Label(n), () => Workers.Save(pick)) { Check = now == n });
+    }
+    return list;
+  }
 
   List<MenuSpec> UpdatesMenu() => new List<MenuSpec> {
     new MenuSpec(L.T("Procurar atualizações agora", "Check for updates now"), () => w.CheckUpdates(true)),
