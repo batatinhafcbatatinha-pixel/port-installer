@@ -2,7 +2,8 @@
 # Started by Setup.cmd. Safe to run again: finished steps are skipped. Log: setup-log.txt.
 # The steps of this game are in setup.json; the same script is shared by every port.
 # -Yes answers every question with yes; -Rebuild redoes every step; -ToolsOnly stops after the tools;
-# -NoShortcut skips the desktop shortcut; -Jobs sets the number of parallel compile jobs;
+# -NoShortcut skips the desktop shortcut; -Jobs sets the number of parallel compile jobs (so does PORT_WORKERS=N;
+# PORT_WORKERS=auto runs the build under the RAM and CPU monitor of port_workers.py);
 # -PrepareOnly (Prepare-Build.cmd) runs only the steps that prepare the build files from your disc, not the compile.
 # -Only python|buildtools|tools|game installs just that part (the launcher's Dependencies tab).
 # setup.json "buildtools": false skips the C++ Build Tools (nothing is compiled, e.g. AnyPS5 relinks PS5 games);
@@ -241,9 +242,16 @@ if ($Setup.requirements) {
   if ($LASTEXITCODE -ne 0) { Fail 'Installing the Python packages failed.' 'A instalacao dos pacotes Python falhou.' }
   $env:Path = (Split-Path -Parent $Py) + ';' + $env:Path
 }
+# Workers (port_workers.py has the whole story): -Jobs N or PORT_WORKERS=N is exactly N jobs; PORT_WORKERS=auto
+# starts with the count below and runs each step under the monitor, which follows free RAM and CPU.
+$GbPerJob = if ($Setup.gb_per_job) { [double]$Setup.gb_per_job } else { 1 }
+$WorkersTool = Join-Path $PSScriptRoot 'port_workers.py'
+$WorkersAuto = $false
+if ($Jobs -le 0 -and $env:PORT_WORKERS -match '^\d+$' -and [int]$env:PORT_WORKERS -gt 0) { $Jobs = [int]$env:PORT_WORKERS }
+elseif ($Jobs -le 0 -and $env:PORT_WORKERS -eq 'auto' -and (Test-Path -LiteralPath $WorkersTool)) { $WorkersAuto = $true }
 if ($Jobs -le 0) {
   $freeRAM = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory * 1KB
-  $Jobs = [math]::Max(1, [math]::Min([Environment]::ProcessorCount - 2, [math]::Floor($freeRAM / ($Setup.gb_per_job * 1GB))))
+  $Jobs = [math]::Max(1, [math]::Min([Environment]::ProcessorCount - 2, [math]::Floor($freeRAM / ($GbPerJob * 1GB))))
   if ($Setup.max_jobs) { $Jobs = [math]::Min($Jobs, $Setup.max_jobs) }
 }
 function Expand([string]$text) {
@@ -255,9 +263,12 @@ foreach ($s in $Setup.steps) {
   if (-not $Rebuild -and $s.done_if -and (Test-Path (Join-Path $Root $s.done_if))) { Say "- $($s.name): already done" "- $($s.name): ja feito" 'DarkGray'; continue }
   if ($s.env) { foreach ($e in $s.env.PSObject.Properties) { Set-Item -Path "env:$($e.Name)" -Value (Expand $e.Value) } }
   while ($true) {
-    Say "- $($s.name) ($Jobs jobs)" "- $($s.name) ($Jobs compilacoes ao mesmo tempo)"
+    if ($WorkersAuto) { Say "- $($s.name) (automatic workers, starting with $Jobs)" "- $($s.name) (workers automaticos, comecando com $Jobs)" }
+    else { Say "- $($s.name) ($Jobs jobs)" "- $($s.name) ($Jobs compilacoes ao mesmo tempo)" }
+    $env:PORT_JOBS = "$Jobs"
     $cmd = @($s.run | ForEach-Object { Expand $_ })
     if ($s.reuse_if -and -not $Rebuild -and (Test-Path (Join-Path $Root $s.reuse_if))) { $cmd += $s.reuse_arg }
+    if ($WorkersAuto) { $cmd = @($Python, $WorkersTool, 'run', '--start', "$Jobs", '--gb-per-job', "$GbPerJob", '--') + $cmd }
     $exe, $rest = $cmd
     # stdout+stderr of the step go through the transcript too: otherwise setup-log.txt has no reason for a failure.
     # (Continue: with Stop, the first stderr line of a native command would end the script)

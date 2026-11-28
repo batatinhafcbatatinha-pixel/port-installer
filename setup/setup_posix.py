@@ -475,6 +475,23 @@ def compute_jobs(config, jobs=0, cpu_count=None, free_bytes=None):
     return jobs
 
 
+def workers_choice(jobs=0, env=None):
+    """(jobs asked for, monitor wanted) from --jobs and PORT_WORKERS ("auto" or a number; port_workers.py)."""
+    env = os.environ if env is None else env
+    if jobs and jobs > 0:
+        return int(jobs), False
+    choice = str(env.get('PORT_WORKERS', '')).strip().lower()
+    if choice.isdigit() and int(choice) > 0:
+        return int(choice), False
+    return 0, choice == 'auto'
+
+
+def workers_command(tool, jobs, config, command):
+    """The step's command run under the monitor of free RAM and CPU."""
+    return [sys.executable, str(tool), 'run', '--start', str(jobs),
+            '--gb-per-job', str(float(config.get('gb_per_job') or 1)), '--'] + list(command)
+
+
 def expand(text, python, root, game_files, jobs, llvm):
     return (str(text)
             .replace('{python}', str(python))
@@ -512,7 +529,10 @@ def step_build(config, tool, root, args, out):
     say(out, f'This takes a while (about {config.get("minutes", "?")} minutes on a recent PC). Keep this window open.',
         f'Isso demora (cerca de {config.get("minutes", "?")} minutos num PC recente). Deixe esta janela aberta.')
     python = step_requirements(config, root, out)
-    jobs = compute_jobs(config, args.jobs)
+    asked, auto = workers_choice(args.jobs)
+    jobs = compute_jobs(config, asked)
+    workers_tool = Path(__file__).resolve().parent / 'port_workers.py'
+    auto = auto and workers_tool.is_file()
     game_files = root / 'game_files'
     llvm = tool.get('LLVM', '')
 
@@ -527,8 +547,13 @@ def step_build(config, tool, root, args, out):
         for name, value in (item.get('env') or {}).items():
             os.environ[name] = expand(value, python, root, game_files, jobs, llvm)
         while True:
-            say(out, f'- {item.get("name", "")} ({jobs} jobs)',
-                f'- {item.get("name", "")} ({jobs} compilacoes ao mesmo tempo)')
+            if auto:
+                say(out, f'- {item.get("name", "")} (automatic workers, starting with {jobs})',
+                    f'- {item.get("name", "")} (workers automaticos, comecando com {jobs})')
+            else:
+                say(out, f'- {item.get("name", "")} ({jobs} jobs)',
+                    f'- {item.get("name", "")} ({jobs} compilacoes ao mesmo tempo)')
+            os.environ['PORT_JOBS'] = str(jobs)
             run = item.get('run') or []
             if isinstance(run, str):
                 run = shlex.split(run)
@@ -543,6 +568,8 @@ def step_build(config, tool, root, args, out):
             if not command:
                 raise SetupError(f'The build step has no command: {item.get("name", "")}.',
                                  f'A etapa de build nao tem comando: {item.get("name", "")}.')
+            if auto:
+                command = workers_command(workers_tool, jobs, config, command)
             if run_command(command, root, out) == 0:
                 break
             retry_if = root / item['retry_if'] if item.get('retry_if') else None
