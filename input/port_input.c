@@ -555,3 +555,218 @@ const char *port_input_device_guid(int i)
     return "";
 #endif
 }
+
+/* ---------------------------------------------------------------- audio devices */
+
+static char g_audio_name[2][256];
+
+#if defined(_WIN32)
+/* The launcher writes input.ini with WritePrivateProfileStringW: read it the same way, then as UTF-8. */
+static void read_audio_key(const char *path, const char *key, char *out, size_t size)
+{
+    wchar_t wpath[1024], wkey[32], value[256];
+    if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, 1024) || !MultiByteToWideChar(CP_UTF8, 0, key, -1, wkey, 32))
+        return;
+    if (GetPrivateProfileStringW(L"audio", wkey, L"", value, 256, wpath) > 0)
+        WideCharToMultiByte(CP_UTF8, 0, value, -1, out, (int)size, NULL, NULL);
+}
+#else
+static void read_audio_key(const char *path, const char *key, char *out, size_t size)
+{
+    FILE *f = fopen(path, "r");
+    char line[1024];
+    int in_section = 0;
+    if (!f)
+        return;
+    while (fgets(line, sizeof line, f)) {
+        char *s = trim(line), *eq;
+        if (*s == '[') { in_section = !_strnicmp(s, "[audio]", 7); continue; }
+        if (!in_section || !(eq = strchr(s, '=')))
+            continue;
+        *eq = 0;
+        if (!_stricmp(trim(s), key) && *trim(eq + 1))
+            snprintf(out, size, "%s", trim(eq + 1));
+    }
+    fclose(f);
+}
+#endif
+
+/* The launcher's settings folder: PORT_LAUNCHER_HOME, else %APPDATA% / ~/Library/Application Support / ~/.config. */
+static int launcher_dir(char *out, size_t size)
+{
+    const char *home = getenv("PORT_LAUNCHER_HOME");
+    if (home && *home) { snprintf(out, size, "%s", home); return 1; }
+#if defined(_WIN32)
+    wchar_t w[MAX_PATH];
+    DWORD n = GetEnvironmentVariableW(L"APPDATA", w, MAX_PATH);
+    if (!n || n >= MAX_PATH || !WideCharToMultiByte(CP_UTF8, 0, w, -1, out, (int)size, NULL, NULL))
+        return 0;
+    strncat(out, "\\port-launcher", size - strlen(out) - 1);
+    return 1;
+#elif defined(__APPLE__)
+    const char *h = getenv("HOME");
+    if (!h) return 0;
+    snprintf(out, size, "%s/Library/Application Support/port-launcher", h);
+    return 1;
+#else
+    const char *x = getenv("XDG_CONFIG_HOME"), *h = getenv("HOME");
+    if (x && *x) snprintf(out, size, "%s/port-launcher", x);
+    else if (h) snprintf(out, size, "%s/.config/port-launcher", h);
+    else return 0;
+    return 1;
+#endif
+}
+
+static const char *audio_name(const char *game_dir, int input)
+{
+    char dir[1024], path[1100];
+#if defined(_WIN32)
+    const char sep = '\\';
+#else
+    const char sep = '/';
+#endif
+    char *out = g_audio_name[input ? 1 : 0];
+    const char *key = input ? "input" : "output";
+    out[0] = 0;
+    if (launcher_dir(dir, sizeof dir)) {
+        snprintf(path, sizeof path, "%s%cinput.ini", dir, sep);
+        read_audio_key(path, key, out, sizeof g_audio_name[0]);
+    }
+    if (!game_dir)
+        game_dir = getenv("PORT_INPUT_GAME_DIR");
+    if (game_dir && *game_dir) {
+        snprintf(path, sizeof path, "%s%cinput.ini", game_dir, sep);
+        read_audio_key(path, key, out, sizeof g_audio_name[0]);
+    }
+    return out;
+}
+
+const char *port_input_audio_output(const char *game_dir) { return audio_name(game_dir, 0); }
+const char *port_input_audio_input(const char *game_dir) { return audio_name(game_dir, 1); }
+
+int port_input_audio_is(const char *chosen, const char *name)
+{
+    size_t n;
+    if (!chosen || !*chosen || !name || !*name)
+        return 0;
+    n = strlen(name);
+    if (!_stricmp(chosen, name))
+        return 1;
+    /* a cut name (31 characters and more) matches the start of the chosen one */
+    return n >= 24 && strlen(chosen) > n && !_strnicmp(chosen, name, n);
+}
+
+#if defined(_WIN32)
+typedef struct { WORD wMid, wPid; UINT vDriverVersion; WCHAR szPname[32]; DWORD dwFormats; WORD wChannels, wReserved1; DWORD dwSupport; } PiWaveOutCaps;
+
+unsigned port_input_waveout_device(const char *game_dir)
+{
+    const char *chosen = port_input_audio_output(game_dir);
+    HMODULE winmm;
+    UINT (WINAPI *count)(void);
+    UINT (WINAPI *caps)(UINT_PTR, PiWaveOutCaps *, UINT);
+    if (!*chosen || !(winmm = LoadLibraryA("winmm.dll")))
+        return (unsigned)-1;   /* WAVE_MAPPER */
+    *(FARPROC *)&count = GetProcAddress(winmm, "waveOutGetNumDevs");
+    *(FARPROC *)&caps = GetProcAddress(winmm, "waveOutGetDevCapsW");
+    if (count && caps) {
+        UINT n = count();
+        for (UINT i = 0; i < n; i++) {
+            PiWaveOutCaps c;
+            char name[128];
+            if (caps(i, &c, sizeof c) == 0 && WideCharToMultiByte(CP_UTF8, 0, c.szPname, -1, name, sizeof name, NULL, NULL) &&
+                port_input_audio_is(chosen, name))
+                return i;
+        }
+    }
+    return (unsigned)-1;
+}
+
+/* The MMDevice API through its vtables (no SDK headers or import libraries needed). */
+typedef struct PiUnknown { struct PiUnknownVtbl *v; } PiUnknown;
+typedef struct PiUnknownVtbl {
+    HRESULT (STDMETHODCALLTYPE *QueryInterface)(void *, const GUID *, void **);
+    ULONG (STDMETHODCALLTYPE *AddRef)(void *);
+    ULONG (STDMETHODCALLTYPE *Release)(void *);
+    void *m[8];
+} PiUnknownVtbl;
+typedef struct { GUID fmtid; DWORD pid; } PiPropKey;
+typedef struct { WORD vt, r1, r2, r3; union { LPWSTR pwszVal; ULONGLONG pad[2]; } u; } PiPropVariant;
+typedef HRESULT (STDMETHODCALLTYPE *PiEnumFn)(void *, int, DWORD, void **);
+typedef HRESULT (STDMETHODCALLTYPE *PiCountFn)(void *, UINT *);
+typedef HRESULT (STDMETHODCALLTYPE *PiItemFn)(void *, UINT, void **);
+typedef HRESULT (STDMETHODCALLTYPE *PiOpenStoreFn)(void *, DWORD, void **);
+typedef HRESULT (STDMETHODCALLTYPE *PiGetIdFn)(void *, LPWSTR *);
+typedef HRESULT (STDMETHODCALLTYPE *PiGetValueFn)(void *, const PiPropKey *, PiPropVariant *);
+
+static wchar_t g_endpoint[2][256];
+
+const wchar_t *port_input_audio_endpoint(const char *game_dir, int input)
+{
+    static const GUID clsid_enum = {0xBCDE0395, 0xE52F, 0x467C, {0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E}};
+    static const GUID iid_enum = {0xA95664D2, 0x9614, 0x4F35, {0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6}};
+    static const PiPropKey friendly = {{0xa45c254e, 0xdf1c, 0x4efd, {0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0}}, 14};
+    const char *chosen = audio_name(game_dir, input);
+    wchar_t *out = g_endpoint[input ? 1 : 0];
+    const wchar_t *found = NULL;
+    HMODULE ole;
+    HRESULT (WINAPI *init)(void *, DWORD);
+    HRESULT (WINAPI *create)(const GUID *, void *, DWORD, const GUID *, void **);
+    void (WINAPI *uninit)(void);
+    void (WINAPI *freeMem)(void *);
+    PiUnknown *en = NULL, *coll = NULL;
+    out[0] = 0;
+    if (!*chosen || !(ole = LoadLibraryA("ole32.dll")))
+        return NULL;
+    *(FARPROC *)&init = GetProcAddress(ole, "CoInitializeEx");
+    *(FARPROC *)&create = GetProcAddress(ole, "CoCreateInstance");
+    *(FARPROC *)&uninit = GetProcAddress(ole, "CoUninitialize");
+    *(FARPROC *)&freeMem = GetProcAddress(ole, "CoTaskMemFree");
+    if (!init || !create || !uninit || !freeMem)
+        return NULL;
+    HRESULT hr_init = init(NULL, 0x2 /* COINIT_APARTMENTTHREADED */);
+    if (create(&clsid_enum, NULL, 0x17 /* CLSCTX_ALL */, &iid_enum, (void **)&en) == 0 && en) {
+        /* IMMDeviceEnumerator::EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE, &collection) */
+        PiEnumFn enumerate = (PiEnumFn)en->v->m[0];
+        if (enumerate(en, input ? 1 : 0, 1, (void **)&coll) == 0 && coll) {
+            PiCountFn getCount = (PiCountFn)coll->v->m[0];
+            PiItemFn item = (PiItemFn)coll->v->m[1];
+            UINT n = 0;
+            getCount(coll, &n);
+            for (UINT i = 0; i < n && !found; i++) {
+                PiUnknown *dev = NULL, *store = NULL;
+                if (item(coll, i, (void **)&dev) != 0 || !dev)
+                    continue;
+                /* IMMDevice: Activate, OpenPropertyStore, GetId, GetState */
+                PiOpenStoreFn openStore = (PiOpenStoreFn)dev->v->m[1];
+                PiGetIdFn getId = (PiGetIdFn)dev->v->m[2];
+                if (openStore(dev, 0 /* STGM_READ */, (void **)&store) == 0 && store) {
+                    /* IPropertyStore: GetCount, GetAt, GetValue */
+                    PiGetValueFn getValue = (PiGetValueFn)store->v->m[2];
+                    PiPropVariant pv;
+                    char name[256];
+                    memset(&pv, 0, sizeof pv);
+                    if (getValue(store, &friendly, &pv) == 0 && pv.vt == 31 /* VT_LPWSTR */ && pv.u.pwszVal &&
+                        WideCharToMultiByte(CP_UTF8, 0, pv.u.pwszVal, -1, name, sizeof name, NULL, NULL) && port_input_audio_is(chosen, name)) {
+                        LPWSTR id = NULL;
+                        if (getId(dev, &id) == 0 && id) {
+                            wcsncpy(out, id, 255);
+                            out[255] = 0;
+                            freeMem(id);
+                            found = out;
+                        }
+                    }
+                    if (pv.vt == 31 && pv.u.pwszVal) freeMem(pv.u.pwszVal);
+                    store->v->Release(store);
+                }
+                dev->v->Release(dev);
+            }
+            coll->v->Release(coll);
+        }
+        en->v->Release(en);
+    }
+    if (hr_init == 0 || hr_init == 1)
+        uninit();
+    return found;
+}
+#endif

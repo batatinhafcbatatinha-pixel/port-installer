@@ -34,7 +34,8 @@ status bar.
   hints, accent, links and selection are readable. The choice is saved as `theme=<id>` in `launcher.ini`.
   On Windows a new theme applies at once with the window open (`Theme.Switch` maps each colour of the old palette
   to the new one on every control; the controls that draw themselves read `Theme` at each paint), and *Same as
-  Windows* follows a change of Windows' app mode.
+  Windows* follows a change of Windows' app mode. The Linux/macOS launcher does the same (`Look.Switch` in
+  `launcher-avalonia/Theme.cs`; *Same as the system* follows the desktop's light or dark mode).
 - **Folder questions** (where to install, where to keep or find a recompiler, game folders): Explorer's own window in
   folder mode (`FolderPicker` in `launcher/Widgets.cs`), where a path can be typed or pasted. Linux and macOS use the
   desktop's file window (`Pickers` in `launcher-avalonia/Windows.cs`).
@@ -48,7 +49,8 @@ status bar.
 - **Recompilers page**: It checks what each installed recompiler's channel offers (`Updater.News`); one
   with a newer commit gets **Update**, which turns into **Stop** while it runs (git is killed or the download ends; an
   extraction already started finishes). A game of a recompiler being updated waits for the update.
-- **Controllers page** (`launcher/ControllersPage.cs`, `launcher/PadView.cs`): every controller connected, in player
+- **Controllers page** (`launcher/ControllersPage.cs`, `launcher/PadView.cs`; on Linux/macOS the files of the same
+  names in `launcher-avalonia/`): every controller connected, in player
   order, drawn live as its model (found by `Pads.StyleOf` from SDL's gamepad type and the USB ids: Xbox 360 / One /
   Series, DualShock 3 / 4, DualSense, Switch Pro, Joy-Con, a standard pad, the raw buttons and axes of an unknown one,
   a wheel). Clicking one shows it large; a click on a part of the picture maps it. A wheel turns as far as the real
@@ -56,7 +58,7 @@ status bar.
   (`wheel_<name>.<GUID>` in input.ini, read by `port_input` over the general `wheel_*`; `wheel_linearity` is the
   steering curve). `PORT_PAD_DEMO=1` makes up controllers that move by themselves (`--shot-tab 8`,
   `PORT_PAD_DEMO_SELECT=<id>`), to see the pictures without any.
-- **Pages** (`launcher/Pages.cs`): Recompilers, Game folders, Controllers, a game's PC settings and dependencies open
+- **Pages** (`launcher/Pages.cs`, `launcher-avalonia/Pages.cs`): Recompilers, Game folders, Controllers, a game's PC settings and dependencies open
   inside the main window in place of the library, with a back arrow (and Esc); patches and cheats are still a window.
 - **Logo** (`launcher/Logo.cs`): drawn in vectors; `Launcher.exe --logo <folder>` writes `port-launcher.png` (copied to
   `launcher-avalonia/Assets/`) and `port-launcher.ico` (`launcher/Assets/`, the exe's icon when no game icon is given).
@@ -183,7 +185,8 @@ bash tools/package_launcher.sh linux build/linux dist
 ```
 
 Test aids: `Launcher.exe --root <recomp> --game <id> --shot out.png [--shot-tab N] [--theme <id>]` (`dark`, `light` or any id of `Palettes.All`) renders the window
-to a PNG (tab 0 library, 1 dependencies, 2 log, 3 PC settings, 4 list view); `--detect <iso or folder> out.txt` writes the
+to a PNG (tab 0 library, 1 dependencies, 2 log, 3 PC settings, 4 list view, 5 recompilers, 6 patches, 7 cheats, 8 controllers,
+9 game folders); `--detect <iso or folder> out.txt` writes the
 boot executable and the matching game; `--check-updates out.txt` writes what each update channel offers;
 `PORT_LAUNCHER_HOME=<folder>` keeps preferences, game folders and caches there instead of the user profile; `--left`
 opens the window at the left edge. The Linux/macOS launcher also has `--list out.txt` (the library after one scan, no window)

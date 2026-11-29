@@ -43,6 +43,52 @@ static class Look {
     Disabled = C(p.Disabled); DisabledText = C(p.DisabledText); Link = C(p.Link); Warn = C(p.Warn); Selection = C(p.Selection);
   }
 
+  static Color[] Palette() => new[] { Bg, Surface, Surface2, Hover, Border, Text, Text2, Text3, Accent, AccentHover, OnAccent,
+                                      Blue, BlueHover, Danger, DangerHover, Disabled, DisabledText, Link, Warn, Selection };
+
+  // Changes the theme with the window open (as launcher/Theme.cs Switch): each colour of the old palette a control was
+  // given becomes the same colour of the new one; the controls that draw themselves read Look at every render.
+  public static void Switch(string mode, IEnumerable<Avalonia.Controls.Control> roots) {
+    var before = Palette();
+    Apply(mode);
+    var after = Palette();
+    var map = new Dictionary<uint, Color>();
+    for (int i = 0; i < before.Length; ++i) if (!map.ContainsKey(before[i].ToUInt32())) map[before[i].ToUInt32()] = after[i];
+    foreach (var root in roots) Recolor(root, map);
+  }
+
+  static IBrush Map(IBrush b, Dictionary<uint, Color> map) =>
+      b is ISolidColorBrush s && s.Color.A == 255 && map.TryGetValue(s.Color.ToUInt32(), out var n) ? B(n) : b;
+
+  public static void Recolor(Avalonia.Controls.Control root, Dictionary<uint, Color> map) {
+    foreach (var l in Avalonia.LogicalTree.LogicalExtensions.GetSelfAndLogicalDescendants(root)) {
+      switch (l) {
+        case Avalonia.Controls.Primitives.TemplatedControl t:
+          t.Background = Map(t.Background, map); t.Foreground = Map(t.Foreground, map); t.BorderBrush = Map(t.BorderBrush, map); break;
+        case Avalonia.Controls.Border bd: bd.Background = Map(bd.Background, map); bd.BorderBrush = Map(bd.BorderBrush, map); break;
+        case Avalonia.Controls.Panel p: p.Background = Map(p.Background, map); break;
+        case Avalonia.Controls.TextBlock tb: tb.Foreground = Map(tb.Foreground, map); break;
+      }
+      if (l is Avalonia.Controls.Control c) {
+        foreach (var key in new List<object>(c.Resources.Keys))
+          if (c.Resources[key] is IBrush rb) c.Resources[key] = Map(rb, map);
+      }
+    }
+    foreach (var v in Avalonia.VisualTree.VisualExtensions.GetSelfAndVisualDescendants(root)) v.InvalidateVisual();
+  }
+
+  // The launcher's mark (launcher/Logo.cs, saved as Assets/port-launcher.png).
+  static Avalonia.Media.Imaging.Bitmap logo;
+  public static Avalonia.Media.Imaging.Bitmap Logo {
+    get {
+      try {
+        if (logo == null)
+          using (var s = typeof(Look).Assembly.GetManifestResourceStream("icon.png")) if (s != null) logo = new Avalonia.Media.Imaging.Bitmap(s);
+      } catch (Exception) { }
+      return logo;
+    }
+  }
+
   // ---- brushes, pens, fonts
 
   static readonly Dictionary<uint, IBrush> brushes = new Dictionary<uint, IBrush>();
@@ -95,7 +141,7 @@ static class Look {
       g.DrawRectangle(null, P(c, width), new RoundedRect(r.Deflate(width / 2), Math.Min(radius, Math.Min(r.Width, r.Height) / 2)));
 }
 
-enum Glyph { Disc, FolderAdd, Refresh, Play, Stop, Install, Gear, Box, List, Grid, Log, Update, Search, Folder, Image, Close, ChevronDown, ChevronUp, Gamepad }
+enum Glyph { Disc, FolderAdd, Refresh, Play, Stop, Install, Gear, Box, List, Grid, Log, Update, Search, Folder, Image, Close, ChevronDown, ChevronUp, Gamepad, ChevronLeft, ChevronRight, Expand, Shrink }
 
 static class Glyphs {
   // A line icon in a square box (24 units drawn into r), the same shapes as the Windows launcher.
@@ -205,6 +251,20 @@ static class Glyphs {
         break;
       case Glyph.ChevronUp:
         Lines(7, 14, 12, 9, 17, 14);
+        break;
+      case Glyph.ChevronLeft:
+        Lines(14, 7, 9, 12, 14, 17);
+        break;
+      case Glyph.ChevronRight:
+        Lines(10, 7, 15, 12, 10, 17);
+        break;
+      case Glyph.Expand:   // two corners pointing out: make it take the whole window
+        Lines(4.5, 10, 4.5, 4.5, 10, 4.5); Lines(14, 19.5, 19.5, 19.5, 19.5, 14);
+        Line(4.5, 4.5, 10, 10); Line(19.5, 19.5, 14, 14);
+        break;
+      case Glyph.Shrink:   // two corners pointing in: back to its size
+        Lines(4.5, 10, 10, 10, 10, 4.5); Lines(14, 19.5, 14, 14, 19.5, 14);
+        Line(4, 4, 10, 10); Line(20, 20, 14, 14);
         break;
       case Glyph.Gamepad:   // a controller: the body, the direction cross at the left, two buttons at the right
         RoundBox(2.5, 7, 19, 11, 5.5);

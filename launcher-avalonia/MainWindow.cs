@@ -1,6 +1,8 @@
-// The launcher window on Linux and macOS, laid out like the Windows one (launcher/MainForm.cs): a menu bar (macOS: the
-// system's menu bar), a toolbar, the console tabs and the game library, the selected game at the right, the log at the
-// bottom and a status bar. The decisions (entries, texts, setup and play commands) come from launcher/Core.
+// The launcher window on Linux and macOS, laid out like the Windows one (launcher/MainForm.cs), the way game libraries
+// (Playnite, Steam) do: a sidebar with the library by console, the tools and the app menu (macOS: also the system's menu
+// bar); a header with the shown console, the search, list or grid, rescan and Open ISO; the game library; the selected
+// game at the right; the log at the bottom and a status bar. The tools open as pages in place of the library
+// (Pages.cs). The decisions (entries, texts, setup and play commands) come from launcher/Core.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -33,25 +35,31 @@ sealed partial class MainWindow : Window {
   public string RootForRestart => root;
 
   readonly GameLibrary library;
-  readonly ConsoleTabs tabs;
   readonly FlatButton emptyButton;
   readonly InfoBar folderBar = new InfoBar(), updateBar = new InfoBar();
-  Border detail, logPanel;
+  SideNav nav;
+  SideNav.Tool navRecomps, navFolders, navPads, navLog, navMenu;
+  Control libraryHeader;
+  TextBlock headTitle, headSub;
+  FlatButton headRefresh, headOpen;
+  Border detail, detailRail, logPanel;
   GridSplitter logSplitter;
-  RowDefinition logRow;
+  Grid libraryHost;
+  RowDefinition libRow, logRow;
   CoverView detailCover;
+  ScrollViewer detailScroll;
   TextBlock detailName, detailSub, detailNote;
   PillLabel detailState;
   FlatButton detailPrimary, detailSettings, detailMore;
   Grid detailActions;
-  StackPanel detailFacts;
-  ToolButton tbOpen, tbFolders, tbRefresh, tbPlay, tbStop, tbInstall, tbSettings, tbDeps, tbRecomps;
+  StackPanel detailFacts, detailBelow;
   ViewSwitch viewSwitch;
   SearchBox search;
   TextBlock statusLeft, statusRight, stepLabel;
-  FlatButton cancelButton;
-  TextBox log;
-  readonly StringBuilder logText = new StringBuilder();
+  FlatButton cancelButton, logMaxButton;
+  bool logMax;
+  LogTabs logs;
+  LogTab job;                 // the tab of the job that makes the launcher busy (an install, a dependency, patches)
   ProgressLine progress;
   Process running;
   CancellationTokenSource copying;   // the game files being copied from the disc (GameInstall, in this process)
@@ -82,48 +90,51 @@ sealed partial class MainWindow : Window {
         ? L.T("Nenhum jogo ainda. Adicione uma ou mais pastas onde ficam as suas ISOs: o launcher procura nelas (e nas subpastas), reconhece o console e o jogo de cada disco e mostra as capas.",
               "No games yet. Add one or more folders that hold your ISOs: the launcher searches them (and their subfolders), recognises each disc's console and game and shows the covers.")
         : "";
-    tabs = new ConsoleTabs { IsVisible = Lib };
-    tabs.Changed += (s, e) => { library.Console = tabs.Selected; Prefs.Set("console_tab", tabs.Selected ?? ""); UpdateEmpty(); };
-    library.ConsoleReset += (s, e) => { tabs.Selected = null; tabs.InvalidateVisual(); };
     emptyButton = new FlatButton(L.T("ADICIONAR PASTA DE JOGOS", "ADD A GAME FOLDER"), ButtonKind.Primary, 300, 48) {
       FontPt = 11.5, IsVisible = false, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 128, 0, 0),
     };
     emptyButton.Click += (s, e) => AddFolders();
     library.SelectionChanged += (s, e) => OnSelected();
-    library.Activated += (s, e) => PrimaryAction();
+    library.Activated += (s, e) => { if (!Busy) PrimaryAction(); };
     library.MenuRequested += (entry, at) => ShowGameMenu(library, at);
 
     menus = new Menus(this);
-    var toolbar = BuildToolbar();
+    libraryHeader = BuildHeader();
+    BuildNav();
+    nav.Changed += (s, e) => { LeavePage(); library.Console = nav.Selected; Prefs.Set("console_tab", nav.Selected ?? ""); UpdateEmpty(); UpdateHeader(); };
+    library.ConsoleReset += (s, e) => { nav.Selected = null; nav.InvalidateVisual(); UpdateHeader(); };
+    BuildPageHost();
     var status = BuildStatusBar();
     BuildLogPanel();
     BuildDetail();
     viewSwitch.Grid = library.Grid;
 
-    // Centre: tabs over the library, the log under them; the game panel at the right.
-    var libraryHost = new Grid();
+    // The library (or a page) over the log; the game panel at the right; the header over both; the sidebar at the left.
+    libraryHost = new Grid();
     libraryHost.Children.Add(library);
     libraryHost.Children.Add(emptyButton);
-    var left = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto,Auto") };
-    logRow = left.RowDefinitions[3];
-    Grid.SetRow(tabs, 0); Grid.SetRow(libraryHost, 1); Grid.SetRow(logSplitter, 2); Grid.SetRow(logPanel, 3);
-    left.Children.Add(tabs); left.Children.Add(libraryHost); left.Children.Add(logSplitter); left.Children.Add(logPanel);
-    var centre = new DockPanel();
-    DockPanel.SetDock(detail, Dock.Right);
-    centre.Children.Add(detail);
-    centre.Children.Add(left);
+    var centre = new Grid { RowDefinitions = new RowDefinitions("*,Auto,Auto") };
+    libRow = centre.RowDefinitions[0];
+    logRow = centre.RowDefinitions[2];
+    Grid.SetRow(logSplitter, 1); Grid.SetRow(logPanel, 2);
+    foreach (var c in new Control[] { libraryHost, pageHost, logSplitter, logPanel }) centre.Children.Add(c);
 
     var rootPanel = new DockPanel();
-    var menuBar = menus.Bar();
-    if (menuBar != null) { DockPanel.SetDock(menuBar, Dock.Top); rootPanel.Children.Add(menuBar); }
-    foreach (var c in new Control[] { toolbar, folderBar, updateBar }) { DockPanel.SetDock(c, Dock.Top); rootPanel.Children.Add(c); }
+    DockPanel.SetDock(nav, Dock.Left);
+    rootPanel.Children.Add(nav);
     DockPanel.SetDock(status, Dock.Bottom);
     rootPanel.Children.Add(status);
+    foreach (var c in new Control[] { libraryHeader, folderBar, updateBar }) { DockPanel.SetDock(c, Dock.Top); rootPanel.Children.Add(c); }
+    DockPanel.SetDock(detailRail, Dock.Right);
+    rootPanel.Children.Add(detailRail);
+    DockPanel.SetDock(detail, Dock.Right);
+    rootPanel.Children.Add(detail);
     rootPanel.Children.Add(centre);
     Content = rootPanel;
+    menus.Install();
 
     SetLogVisible(Prefs.Bool("show_log", false), false);
-    detail.IsVisible = Prefs.Bool("show_details", true);
+    SetDetailVisible(Prefs.Bool("show_details", true));
 
     Closing += OnClosing;
     KeyDown += OnKey;
@@ -137,6 +148,11 @@ sealed partial class MainWindow : Window {
       if (pendingSource != null) { string src = pendingSource; pendingSource = null; Install(src); }
       Rescan();
       if (ShotFile == null) CheckUpdates(false);
+      // "Same as the system" follows a change of the desktop's light or dark mode at once.
+      var ps = Application.Current?.PlatformSettings;
+      if (ps != null) ps.ColorValuesChanged += (o, a) => Dispatcher.UIThread.Post(() => {
+        if (Look.Mode == Palettes.System && Look.SystemDark() != Look.Dark) SetTheme(Palettes.System);
+      });
     };
     BuildEntries();
     ShowFolderHint();
@@ -153,61 +169,93 @@ sealed partial class MainWindow : Window {
   bool Installed => GameExe != null && File.Exists(GameExe);
   string RepoName => string.IsNullOrEmpty(cfg.Repo) ? "game" : cfg.Repo.Substring(cfg.Repo.LastIndexOf('/') + 1);
   bool IsCurrent(GameEntry e) => e != null && (!Lib ? e.Key == "kit" : e.Game != null && e.Game == game);
+  static string FileOf(string path) => string.IsNullOrEmpty(path) ? "" : Path.GetFileName(path.TrimEnd('\\', '/'));
 
   void UpdateEmpty() {
     emptyButton.IsVisible = Lib && library.Entries.Count == 0 && !scanning;
   }
 
-  // ------------------------------------------------------------------ toolbar
+  // ------------------------------------------------------------------ header and sidebar
 
-  Control BuildToolbar() {
-    tbOpen = new ToolButton(Glyph.Disc, L.T("Abrir ISO", "Open ISO"));
-    tbOpen.Click += (s, e) => ChooseDisc(null);
-    tbFolders = new ToolButton(Glyph.FolderAdd, L.T("Pastas", "Folders"));
-    tbFolders.Click += (s, e) => ManageFolders();
-    tbRefresh = new ToolButton(Glyph.Refresh, L.T("Atualizar", "Refresh"));
-    tbRefresh.Click += (s, e) => Rescan();
-    tbPlay = new ToolButton(Glyph.Play, L.T("Jogar", "Play")) { Tint = Look.Accent };
-    tbPlay.Click += (s, e) => Play();
-    tbStop = new ToolButton(Glyph.Stop, L.T("Parar", "Stop")) { Tint = Look.Danger };
-    tbStop.Click += (s, e) => StopRunning();
-    tbInstall = new ToolButton(Glyph.Install, L.T("Instalar", "Install"), 84);
-    tbInstall.Click += (s, e) => PrimaryInstall();
-    tbSettings = new ToolButton(Glyph.Gear, L.T("Configurar", "Settings"), 80);
-    tbSettings.Click += (s, e) => ShowSettings();
-    tbDeps = new ToolButton(Glyph.Box, L.T("Dependências", "Dependencies"), 92);
-    tbDeps.Click += (s, e) => ShowDeps();
-    var tbPads = new ToolButton(Glyph.Gamepad, L.T("Controles", "Controllers"), 84);
-    tbPads.Click += (s, e) => ShowControllers();
-    tbRecomps = new ToolButton(Glyph.Update, L.T("Recompiladores", "Recompilers"), 104);
-    tbRecomps.Click += (s, e) => ShowRecomps();
-    var tbLog = new ToolButton(Glyph.Log, "Log");
-    tbLog.Click += (s, e) => SetLogVisible(!logPanel.IsVisible);
-    var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, ClipToBounds = true };
-    foreach (var c in new Control[] { tbOpen, tbFolders, tbRefresh, new ToolSeparator(), tbPlay, tbStop, tbInstall, new ToolSeparator(), tbSettings, tbDeps, tbPads, tbRecomps, tbLog })
-      left.Children.Add(c);
-    if (!Lib) tbFolders.IsVisible = tbRefresh.IsVisible = tbRecomps.IsVisible = false;
-    viewSwitch = new ViewSwitch { Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center };
-    viewSwitch.Changed += (s, e) => { if (library.Grid != viewSwitch.Grid) SetGrid(viewSwitch.Grid); };
-    search = new SearchBox(L.T("Procurar jogos", "Search games")) { Width = 260, VerticalAlignment = VerticalAlignment.Center };
+  // The top of the library: what is shown (all games or one console) and how many, the search, list or grid,
+  // scan again, open a disc.
+  Control BuildHeader() {
+    headTitle = Words(Lib ? L.T("Todos os jogos", "All games") : cfg.Game, Look.Semi, 17, Look.Text, new Thickness(0), false);
+    headSub = Words("", Look.UI(), 9, Look.Text3, new Thickness(2, 0, 0, 0), false);
+    var titles = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+    titles.Children.Add(headTitle);
+    titles.Children.Add(headSub);
+    search = new SearchBox(OS.Mac ? L.T("Procurar jogos  (⌘F)", "Search games  (⌘F)") : L.T("Procurar jogos  (Ctrl+F)", "Search games  (Ctrl+F)")) {
+      Width = 280, Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center,
+    };
     search.Box.TextChanged += (s, e) => library.Filter = search.Box.Text;
     search.Box.KeyDown += (s, e) => {
       if (e.Key == Key.Escape) { search.Box.Text = ""; library.Focus(); e.Handled = true; }
       if (e.Key == Key.Down || e.Key == Key.Enter) { library.Focus(); e.Handled = true; }
     };
-    var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-    right.Children.Add(viewSwitch);
-    right.Children.Add(search);
-    var bar = new DockPanel { Margin = new Thickness(10, 6, 16, 6) };
-    DockPanel.SetDock(right, Dock.Right);
-    bar.Children.Add(right);
-    bar.Children.Add(left);
-    return new Border { Background = Look.B(Look.Surface), BorderBrush = Look.B(Look.Border), BorderThickness = new Thickness(0, 0, 0, 1), Height = 72, Child = bar };
+    viewSwitch = new ViewSwitch { Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
+    viewSwitch.Changed += (s, e) => { if (library.Grid != viewSwitch.Grid) SetGrid(viewSwitch.Grid); };
+    headRefresh = new FlatButton("", ButtonKind.Ghost, 36, 34) { Icon = () => Glyph.Refresh, Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center, IsVisible = Lib };
+    headRefresh.Click += (s, e) => Rescan();
+    ToolTip.SetTip(headRefresh, L.T("Procurar jogos de novo (F5)", "Rescan game folders (F5)"));
+    headOpen = new FlatButton(L.T("Abrir ISO", "Open ISO"), ButtonKind.Secondary, 112, 34) { FontPt = 9.75, VerticalAlignment = VerticalAlignment.Center };
+    headOpen.Click += (s, e) => ChooseDisc(null);
+    ToolTip.SetTip(headOpen, L.T("Abrir uma imagem de disco", "Open a disc image") + (OS.Mac ? " (⌘O)" : " (Ctrl+O)"));
+    var inner = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto,Auto"), Margin = new Thickness(28, 16, 20, 8) };
+    inner.Children.Add(titles);
+    Control[] right = { search, viewSwitch, headRefresh, headOpen };
+    for (int i = 0; i < right.Length; ++i) { Grid.SetColumn(right[i], i + 1); inner.Children.Add(right[i]); }
+    return new Border { Height = 76, Background = Look.B(Look.Bg), Child = inner };
+  }
+
+  void UpdateHeader() {
+    if (headTitle == null || library == null) return;
+    if (!Lib) { headTitle.Text = cfg.Game; headSub.Text = Installed ? L.T("Pronto para jogar", "Ready to play") : L.T("Não instalado", "Not installed"); return; }
+    string c = nav?.Selected;
+    headTitle.Text = c == null ? L.T("Todos os jogos", "All games") : Consoles.Name(c);
+    var shown = library.Entries.Where(x => c == null || x.Console == c).ToList();
+    int ready = shown.Count(x => x.State == EntryState.Ready);
+    headSub.Text = scanning ? L.T("Procurando jogos nas suas pastas...", "Looking for games in your folders...")
+                 : L.T($"{shown.Count} jogo{(shown.Count == 1 ? "" : "s")}  ·  {ready} pronto{(ready == 1 ? "" : "s")} para jogar",
+                       $"{shown.Count} game{(shown.Count == 1 ? "" : "s")}  ·  {ready} ready to play");
+  }
+
+  // The sidebar: the library by console, the tools, the app menu (every menu of the menu bar) at the bottom.
+  void BuildNav() {
+    nav = new SideNav { Footer = Updater.Describe() };
+    navRecomps = new SideNav.Tool { Icon = Glyph.Update, Text = L.T("Recompiladores", "Recompilers"), Click = ShowRecomps, Visible = Lib };
+    navFolders = new SideNav.Tool { Icon = Glyph.FolderAdd, Text = L.T("Pastas de jogos", "Game folders"), Click = ManageFolders, Visible = Lib };
+    navPads = new SideNav.Tool { Icon = Glyph.Gamepad, Text = L.T("Controles", "Controllers"), Click = ShowControllers };
+    navLog = new SideNav.Tool { Icon = Glyph.Log, Text = "Log", Click = () => SetLogVisible(!logPanel.IsVisible), On = Prefs.Bool("show_log", false) };
+    nav.Tools.AddRange(new[] { navRecomps, navFolders, navPads, navLog });
+    navMenu = nav.MenuRow = new SideNav.Tool { Icon = Glyph.List, Text = L.T("Menu", "Menu") };
+    navMenu.Click = () => {
+      var r = nav.BoundsOf(navMenu);
+      var menu = menus.AppMenu();
+      menu.PlacementTarget = nav;
+      menu.Placement = PlacementMode.AnchorAndGravity;
+      menu.PlacementAnchor = Avalonia.Controls.Primitives.PopupPositioning.PopupAnchor.TopLeft;
+      menu.PlacementGravity = Avalonia.Controls.Primitives.PopupPositioning.PopupGravity.TopRight;
+      menu.HorizontalOffset = r.X;
+      menu.VerticalOffset = r.Y;
+      menu.Open(nav);
+    };
+  }
+
+  // The sidebar's signs: recompilers with an update, a job running in the log.
+  void UpdateNav() {
+    if (nav == null) return;
+    navRecomps.Badge = recompNews.Count;
+    navLog.Dot = AnyJob || logs != null && logs.Tabs.Any(t => t.Running);
+    navLog.On = logPanel.IsVisible;
+    nav.InvalidateVisual();
   }
 
   void OnKey(object sender, KeyEventArgs e) {
     var mod = OS.Mac ? KeyModifiers.Meta : KeyModifiers.Control;
-    if (e.KeyModifiers == mod && e.Key == Key.F) { search.Box.Focus(); search.Box.SelectAll(); e.Handled = true; return; }
+    if (e.Key == Key.Escape && PageOpen && !(FocusManager?.GetFocusedElement() is TextBox)) { LeavePage(); e.Handled = true; return; }
+    if (e.KeyModifiers == mod && e.Key == Key.F) { if (PageOpen) LeavePage(); search.Box.Focus(); search.Box.SelectAll(); e.Handled = true; return; }
+    if (e.Key == Key.F11 && e.KeyModifiers == KeyModifiers.None) { SetLogVisible(true); SetLogMax(!logMax); e.Handled = true; return; }
     if (menus.HandleKey(e)) e.Handled = true;
   }
 
@@ -218,51 +266,107 @@ sealed partial class MainWindow : Window {
                       TextWrapping = wrap ? TextWrapping.Wrap : TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis };
 
   void BuildDetail() {
-    detailCover = new CoverView { Height = 340, Margin = new Thickness(0, 0, 0, 18) };
-    detailName = Words("", Look.Semi, 15, Look.Text, new Thickness(0, 0, 0, 4));
+    detailCover = new CoverView { Hero = true, Height = 340 };
+    ToolTip.SetTip(detailCover, null);
+    detailCover.CornerTip = L.T("Esconder o painel do jogo", "Hide the game panel");
+    detailCover.CornerClick += (s, e) => SetDetailVisible(false);
+    detailName = Words("", Look.Semi, 16, Look.Text, new Thickness(0, 0, 0, 2));
     detailSub = Words("", Look.UI(), 9.5, Look.Text3, new Thickness(0, 0, 0, 12));
-    detailState = new PillLabel { Margin = new Thickness(0, 0, 0, 18) };
-    detailPrimary = new FlatButton(L.T("JOGAR", "PLAY"), ButtonKind.Primary, double.NaN, 48) { FontPt = 12, Margin = new Thickness(0, 0, 0, 10), HorizontalAlignment = HorizontalAlignment.Stretch };
+    detailState = new PillLabel { Margin = new Thickness(0, 0, 0, 16) };
+    detailPrimary = new FlatButton(L.T("JOGAR", "PLAY"), ButtonKind.Primary, double.NaN, 50) { FontPt = 12, Margin = new Thickness(0, 0, 0, 10), HorizontalAlignment = HorizontalAlignment.Stretch };
     detailPrimary.Click += (s, e) => PrimaryAction();
     detailSettings = new FlatButton(L.T("Configurar", "Settings"), ButtonKind.Secondary, double.NaN, 38) { Margin = new Thickness(0, 0, 5, 0) };
     detailSettings.Click += (s, e) => ShowSettings();
     detailMore = new FlatButton(L.T("Mais...", "More..."), ButtonKind.Secondary, double.NaN, 38) { Margin = new Thickness(5, 0, 0, 0) };
     detailMore.Click += (s, e) => ShowGameMenu(detailMore, new Point(0, detailMore.Bounds.Height + 4));
-    detailActions = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), Margin = new Thickness(0, 0, 0, 18) };
+    detailActions = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), Margin = new Thickness(0, 0, 0, 8) };
     Grid.SetColumn(detailMore, 1);
     detailActions.Children.Add(detailSettings);
     detailActions.Children.Add(detailMore);
     detailFacts = new StackPanel();
     detailNote = Words("", Look.UI(), 9, Look.Text3, new Thickness(0, 14, 0, 0));
-    detailBelow = new StackPanel();
+    detailBelow = new StackPanel { Margin = new Thickness(24, 4, 24, 16) };
     foreach (var c in new Control[] { detailName, detailSub, detailState, detailPrimary, detailActions, detailFacts, detailNote }) detailBelow.Children.Add(c);
-    var stack = new StackPanel();
-    stack.Children.Add(detailCover);
-    stack.Children.Add(detailBelow);
-    detail = new Border {
-      Width = 330, Background = Look.B(Look.Surface), BorderBrush = Look.B(Look.Border), BorderThickness = new Thickness(1, 0, 0, 0),
-      Padding = new Thickness(24, 22, 24, 18),
-      Child = new ScrollViewer { Content = stack, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled },
-    };
+    // Scrolls only when the panel cannot hold everything even with the cover at its smallest.
+    detailScroll = new ScrollViewer { Content = detailBelow, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
+    var dock = new DockPanel();
+    DockPanel.SetDock(detailCover, Dock.Top);
+    dock.Children.Add(detailCover);
+    dock.Children.Add(detailScroll);
+    detail = new Border { Width = 340, Background = Look.B(Look.Surface), BorderBrush = Look.B(Look.Border), BorderThickness = new Thickness(1, 0, 0, 0), Child = dock };
     detail.SizeChanged += (s, e) => FitCover();
+
+    // The thin bar left in its place when the panel is hidden: its arrow brings it back.
+    var showDetail = new FlatButton("", ButtonKind.Ghost, 26, 28) { Icon = () => Glyph.ChevronLeft, Margin = new Thickness(2, 6, 0, 0), VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Left };
+    showDetail.Click += (s, e) => SetDetailVisible(true);
+    ToolTip.SetTip(showDetail, L.T("Mostrar o painel do jogo", "Show the game panel"));
+    detailRail = new Border {
+      Width = 30, Background = Look.B(Look.Surface), BorderBrush = Look.B(Look.Border), BorderThickness = new Thickness(1, 0, 0, 0), IsVisible = false,
+      Cursor = new Cursor(StandardCursorType.Hand), Child = showDetail,
+    };
+    detailRail.PointerReleased += (s, e) => SetDetailVisible(true);
   }
 
-  StackPanel detailBelow;
-
-  // The cover takes what the text and buttons leave (no scrolling at the usual window sizes), like the Windows launcher.
+  // The cover takes what the text and buttons leave (no scrolling at the usual window sizes).
   void FitCover() {
     if (detailBelow == null || detail.Bounds.Width <= 0) return;
-    double width = detail.Bounds.Width - detail.Padding.Left - detail.Padding.Right - 1;
+    double width = detail.Bounds.Width - 1;
     detailBelow.Measure(new Size(width, double.PositiveInfinity));
-    double room = detail.Bounds.Height - detail.Padding.Top - detail.Padding.Bottom - detailBelow.DesiredSize.Height - detailCover.Margin.Bottom - 4;
-    double h = Math.Max(140, Math.Min(width * 1.38, room));
+    double room = detail.Bounds.Height - detailBelow.DesiredSize.Height;
+    double widest = width * 0.5 * 1.38 + 52;
+    double h = Math.Max(150, Math.Min(widest, room));
     if (Math.Abs(detailCover.Height - h) > 0.5) detailCover.Height = h;
   }
 
-  void Fact(string label, string value) {
+  // A heading of the panel (DISCO, PASTA DO JOGO...).
+  void FactHead(string label, Color color, double top = 12) =>
+      detailFacts.Children.Add(Words(label.ToUpperInvariant(), Look.Semi, 7.75, color, new Thickness(0, top, 0, 3), false));
+
+  void Fact(string label, string value, string full = null) {
     if (string.IsNullOrEmpty(value)) return;
-    detailFacts.Children.Add(Words(label.ToUpperInvariant(), Look.Semi, 8, Look.Text3, new Thickness(0, 10, 0, 2)));
-    detailFacts.Children.Add(Words(value, Look.UI(), 9.25, Look.Text2, new Thickness(0)));
+    FactHead(label, Look.Text3);
+    var v = Words(value, Look.UI(), 9.5, Look.Text2, new Thickness(0), false);
+    if (full != null || value.Length > 34) ToolTip.SetTip(v, full ?? value);
+    detailFacts.Children.Add(v);
+  }
+
+  // One line "name ........ value" (a setting of the game that is not the default, the patches it has on).
+  void FactPair(string name, string value, string tip = null, bool tag = false) {
+    var row = new Grid { ColumnDefinitions = new ColumnDefinitions("55*,45*"), Height = 22 };
+    var a = Words(name, Look.UI(), 9.25, Look.Text2, new Thickness(0), false);
+    a.VerticalAlignment = VerticalAlignment.Center;
+    var b = Words(value, tag ? Look.UI() : Look.Semi, tag ? 8.5 : 9.25, tag ? Look.Text3 : Look.Text, new Thickness(0), false);
+    b.VerticalAlignment = VerticalAlignment.Center;
+    b.TextAlignment = TextAlignment.Right;
+    Grid.SetColumn(b, 1);
+    row.Children.Add(a); row.Children.Add(b);
+    ToolTip.SetTip(row, tip ?? name + ": " + value);
+    detailFacts.Children.Add(row);
+  }
+
+  // What this game has of its own: settings off their default, patches and cheats turned on.
+  void GameChanges(GameEntry e) {
+    var patches = e.Console != null ? PatchChoices.Active(e, PatchKind.Patch) : new List<string>();
+    var cheats = e.Console != null ? PatchChoices.Active(e, PatchKind.Cheat) : new List<string>();
+    var settings = IsCurrent(e) && !e.NoProfile && !e.NoRuntime ? SettingsStore.Changed(cfg, root, GameExe, IniPath) : new List<KeyValuePair<Setting, string>>();
+    bool any = patches.Count + cheats.Count + settings.Count > 0;
+    if (!any && !(IsCurrent(e) && Installed)) return;
+    FactHead(L.T("Neste jogo", "In this game"), Look.Accent, 18);
+    if (!any) {
+      detailFacts.Children.Add(Words(L.T("Tudo no padrão: nenhum patch, cheat ou configuração mudada.", "All default: no patch, cheat or changed setting."),
+                                     Look.UI(), 9, Look.Text3, new Thickness(0)));
+      return;
+    }
+    foreach (var kv in settings) FactPair(L.T(kv.Key.Pt, kv.Key.En), kv.Value);
+    // Each patch and cheat by name (a long list ends in "+N more", all of them in its tooltip).
+    void List(string what, List<string> names) {
+      const int most = 6;
+      foreach (string n in names.Take(names.Count > most ? most - 1 : most)) FactPair(n, what, null, true);
+      if (names.Count > most)
+        FactPair("+" + (names.Count - most + 1) + L.T(" outros", " more"), what, string.Join("\n", names.Skip(most - 1)), true);
+    }
+    List("patch", patches);
+    List("cheat", cheats);
   }
 
   void RenderDetail() {
@@ -274,6 +378,7 @@ sealed partial class MainWindow : Window {
       detailName.Text = L.T("Nenhum jogo selecionado", "No game selected");
       detailSub.Text = ""; detailState.IsVisible = false; detailPrimary.IsVisible = false; detailNote.Text = "";
       detailActions.IsVisible = false;
+      Dispatcher.UIThread.Post(FitCover, DispatcherPriority.Background);
       return;
     }
     bool current = IsCurrent(e);
@@ -284,12 +389,13 @@ sealed partial class MainWindow : Window {
                     SetupRunning && current ? Look.Blue : e.StateColor);
     detailPrimary.IsVisible = true;
     detailActions.IsVisible = true;
-    detailPrimary.Text = Texts.Primary(e, Lib);
-    detailPrimary.Kind = e.State == EntryState.Ready ? ButtonKind.Primary : ButtonKind.Blue;
-    detailPrimary.IsEnabled = !Busy && !e.NoRuntime;
+    bool stoppable = Busy && current;
+    detailPrimary.Text = stoppable ? (SetupRunning ? L.T("PARAR A INSTALAÇÃO", "STOP THE SETUP") : L.T("FECHAR O JOGO", "CLOSE THE GAME")) : Texts.Primary(e, Lib);
+    detailPrimary.Kind = stoppable ? ButtonKind.Danger : e.State == EntryState.Ready ? ButtonKind.Primary : ButtonKind.Blue;
+    detailPrimary.IsEnabled = (!Busy || stoppable) && !e.NoRuntime;
     detailPrimary.InvalidateVisual();
     detailSettings.IsEnabled = current && !e.NoProfile && !e.NoRuntime;
-    if (e.Disc != null) Fact(L.T("Disco", "Disc"), Path.GetFileName(e.Disc) + "\n" + Path.GetDirectoryName(e.Disc));
+    if (e.Disc != null) Fact(L.T("Disco", "Disc"), FileOf(e.Disc), e.Disc);
     if (e.Dir != null) Fact(L.T("Pasta do jogo", "Game folder"), e.Recomp != null && e.Dir.StartsWith(e.Recomp.Root, StringComparison.Ordinal)
                                                                      ? e.Recomp.Name + e.Dir.Substring(e.Recomp.Root.Length) : e.Dir);
     if (Lib && e.Console != null) Fact(L.T("Recompilador", "Recompiler"), e.Recomp?.Name ?? e.Known?.Name ?? L.T("nenhum para este console", "none for this console"));
@@ -297,6 +403,7 @@ sealed partial class MainWindow : Window {
       if (cfg.DiskGb > 0) Fact(L.T("Espaço necessário", "Space needed"), "~" + cfg.DiskGb + " GB");
       if (!string.IsNullOrEmpty(cfg.Minutes)) Fact(L.T("Primeira montagem", "First build"), L.T("cerca de ", "about ") + cfg.Minutes + " min");
     }
+    GameChanges(e);
     detailNote.Text = Texts.DetailNote(e, cfg);
     Dispatcher.UIThread.Post(FitCover, DispatcherPriority.Background);
   }
@@ -309,61 +416,116 @@ sealed partial class MainWindow : Window {
     stepLabel = Words(L.T("Nada em andamento.", "Nothing running."), Look.Semi, 9.5, Look.Text2, new Thickness(0), false);
     stepLabel.VerticalAlignment = VerticalAlignment.Center;
     progress = new ProgressLine { Width = 220, Maximum = 5, Margin = new Thickness(8, 0, 14, 0), VerticalAlignment = VerticalAlignment.Center };
-    cancelButton = new FlatButton(L.T("Parar", "Stop"), ButtonKind.Danger, 96, 30) { FontPt = 9.5, Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
-    cancelButton.Click += (s, e) => StopRunning();
-    var hide = new FlatButton("", ButtonKind.Ghost, 30, 30) { VerticalAlignment = VerticalAlignment.Center };
-    hide.Overlay = g => Glyphs.Draw(g, Glyph.ChevronDown, new Rect(5, 5, 20, 20), Look.Text2);
+    // Stops the job of the tab in view (each tab knows how to stop its own job).
+    cancelButton = new FlatButton(L.T("Parar", "Stop"), ButtonKind.Danger, 96, 30) { FontPt = 9.5, Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center, IsEnabled = false };
+    cancelButton.Click += (s, e) => logs.Selected?.Stop?.Invoke();
+    logMaxButton = new FlatButton("", ButtonKind.Ghost, 30, 30) { Margin = new Thickness(0, 0, 2, 0), VerticalAlignment = VerticalAlignment.Center };
+    logMaxButton.Icon = () => logMax ? Glyph.Shrink : Glyph.Expand;
+    logMaxButton.Click += (s, e) => SetLogMax(!logMax);
+    ToolTip.SetTip(logMaxButton, L.T("Log em tela cheia / voltar (F11)", "Log full window / back (F11)"));
+    var hide = new FlatButton("", ButtonKind.Ghost, 30, 30) { Icon = () => Glyph.ChevronDown, VerticalAlignment = VerticalAlignment.Center };
     hide.Click += (s, e) => SetLogVisible(false);
-    var head = new DockPanel { Height = 42, Margin = new Thickness(18, 6, 10, 4) };
-    foreach (var c in new Control[] { hide, cancelButton, progress }) { DockPanel.SetDock(c, Dock.Right); head.Children.Add(c); }
+    ToolTip.SetTip(hide, L.T("Esconder o log", "Hide the log"));
+    var head = new DockPanel { Height = 42, Margin = new Thickness(18, 6, 10, 4), Background = Brushes.Transparent };
+    foreach (var c in new Control[] { hide, logMaxButton, cancelButton, progress }) { DockPanel.SetDock(c, Dock.Right); head.Children.Add(c); }
     DockPanel.SetDock(title, Dock.Left);
     head.Children.Add(title);
     head.Children.Add(stepLabel);
-    log = new TextBox {
-      AcceptsReturn = true, IsReadOnly = true, TextWrapping = TextWrapping.NoWrap, BorderThickness = new Thickness(0), Background = Look.B(Look.Bg),
-      Foreground = Look.B(Look.Text2), FontFamily = Look.MonoFamily, FontSize = Look.Pt(9.5), Padding = new Thickness(18, 10, 6, 8),
-    };
-    log.Resources["TextControlBackgroundFocused"] = Look.B(Look.Bg);
-    log.Resources["TextControlBackgroundPointerOver"] = Look.B(Look.Bg);
+    head.DoubleTapped += (s, e) => SetLogMax(!logMax);
+    logs = new LogTabs();
+    logs.Changed += (s, e) => ShowLogTab();
+    logs.StripDoubleClick += (s, e) => SetLogMax(!logMax);
     var body = new DockPanel();
     DockPanel.SetDock(head, Dock.Top);
     body.Children.Add(head);
-    body.Children.Add(new Border { BorderBrush = Look.B(Look.Border), BorderThickness = new Thickness(0, 1, 0, 0), Child = log });
+    body.Children.Add(new Border { BorderBrush = Look.B(Look.Border), BorderThickness = new Thickness(0, 1, 0, 0), Child = logs });
     logPanel = new Border { Background = Look.B(Look.Surface), Child = body };
     logSplitter = new GridSplitter { Height = 5, Background = Look.B(Look.Border), ResizeDirection = GridResizeDirection.Rows, HorizontalAlignment = HorizontalAlignment.Stretch };
+    logSplitter.DragCompleted += (s, e) => { if (!logMax && logRow.ActualHeight > 0) Prefs.Set("log_height", (int)logRow.ActualHeight); };
+    ShowLogTab();
   }
 
+  // The header follows the tab in view: its step, its progress and its Stop button.
+  void ShowLogTab() {
+    var t = logs?.Selected;
+    if (t == null || stepLabel == null) return;
+    stepLabel.Text = t.Step.Length > 0 ? t.Step : t.Running ? L.T("Em andamento...", "Running...") : L.T("Nada em andamento.", "Nothing running.");
+    stepLabel.Foreground = Look.B(t.State == LogState.Failed ? Look.Danger : Look.Text2);
+    progress.Maximum = Math.Max(1, t.Maximum);
+    progress.Value = Math.Min(t.Value, progress.Maximum);
+    progress.IsVisible = t != logs.General;
+    cancelButton.IsEnabled = t.Running && t.Stop != null;
+    cancelButton.Text = t.StopText ?? L.T("Parar", "Stop");
+    UpdateNav();
+  }
+
+  // A job that makes the launcher busy gets its own tab (made, or emptied when the same job runs again).
+  LogTab StartJob(string key, string title, string step) {
+    SetLogVisible(true);
+    job = logs.Open(key, title);
+    job.Begin(step, StopRunning, L.T("Parar", "Stop"));
+    return job;
+  }
+
+  void EndJob(bool ok, string step) => job?.End(ok, step);
+
+  // The step text of the job in progress.
+  void Step(string text) => (job ?? logs.General).SetStep(text);
+
   Control BuildStatusBar() {
-    statusLeft = Words("", Look.UI(), 9, Look.Text2, new Thickness(0), false);
+    statusLeft = Words("", Look.UI(), 8.75, Look.Text3, new Thickness(0), false);
     statusLeft.VerticalAlignment = VerticalAlignment.Center;
-    statusRight = Words("", Look.UI(), 9, Look.Text3, new Thickness(12, 0, 0, 0), false);
+    statusRight = Words("", Look.UI(), 8.75, Look.Text3, new Thickness(12, 0, 0, 0), false);
     statusRight.VerticalAlignment = VerticalAlignment.Center;
-    var bar = new DockPanel { Margin = new Thickness(16, 0) };
+    var bar = new DockPanel { Margin = new Thickness(20, 0, 16, 0) };
     DockPanel.SetDock(statusRight, Dock.Right);
     bar.Children.Add(statusRight);
     bar.Children.Add(statusLeft);
-    return new Border { Height = 30, Background = Look.B(Look.Surface), BorderBrush = Look.B(Look.Border), BorderThickness = new Thickness(0, 1, 0, 0), Child = bar };
+    return new Border { Height = 28, Background = Look.B(Look.Bg), BorderBrush = Look.B(Look.Border), BorderThickness = new Thickness(0, 1, 0, 0), Child = bar };
   }
 
   public void SetLogVisible(bool on, bool save = true) {
-    logPanel.IsVisible = logSplitter.IsVisible = on;
-    logRow.Height = on ? new GridLength(Math.Max(120, logRow.Height.IsAbsolute && logRow.Height.Value > 0 ? logRow.Height.Value : 230)) : GridLength.Auto;
+    if (!on && logMax) SetLogMax(false);
+    logPanel.IsVisible = on;
+    logSplitter.IsVisible = on && !logMax;
+    if (!logMax) logRow.Height = on ? new GridLength(Math.Max(160, Prefs.Int("log_height", 260))) : GridLength.Auto;
     if (save) Prefs.Set("show_log", on);
+    if (navLog != null) { navLog.On = on; nav.InvalidateVisual(); }
     menus?.Sync();
   }
 
-  public void SetDetailVisible(bool on) { detail.IsVisible = on; Prefs.Set("show_details", on); }
-  public bool DetailVisible => detail.IsVisible;
+  // The log over the whole window (the library, its header and the game panel hidden), and back.
+  public void SetLogMax(bool on) {
+    if (on == logMax) return;
+    logMax = on;
+    libraryHost.IsVisible = !on && !PageOpen;
+    pageHost.IsVisible = !on && PageOpen;
+    libraryHeader.IsVisible = !on && !PageOpen;
+    logSplitter.IsVisible = !on && logPanel.IsVisible;
+    libRow.Height = on ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+    logRow.Height = on ? new GridLength(1, GridUnitType.Star) : logPanel.IsVisible ? new GridLength(Math.Max(160, Prefs.Int("log_height", 260))) : GridLength.Auto;
+    if (on || PageOpen) { detail.IsVisible = detailRail.IsVisible = false; } else SetDetailVisible(Prefs.Bool("show_details", true));
+    logMaxButton.InvalidateVisual();
+  }
+
+  // The game panel at the right, or a thin bar with an arrow that brings it back.
+  public void SetDetailVisible(bool on) {
+    Prefs.Set("show_details", on);
+    if (logMax || PageOpen) return;
+    detail.IsVisible = on;
+    detailRail.IsVisible = !on;
+    if (on) RenderDetail();
+  }
+  public bool DetailVisible => Prefs.Bool("show_details", true);
   public bool LogVisible => logPanel.IsVisible;
 
   void UpdateCounts() {
-    if (!Lib) { statusRight.Text = Updater.Describe(); return; }
-    int games = library.Entries.Count, ready = library.Entries.Count(x => x.State == EntryState.Ready);
+    if (!Lib) { statusRight.Text = ""; UpdateHeader(); return; }
     int folders = GameFolders.Load().Count;
-    string text = L.T($"{games} jogos  ·  {ready} prontos  ·  {found.Count} discos em {folders} pasta{(folders == 1 ? "" : "s")}",
-                      $"{games} games  ·  {ready} ready  ·  {found.Count} discs in {folders} folder{(folders == 1 ? "" : "s")}");
+    string text = L.T($"{found.Count} discos em {folders} pasta{(folders == 1 ? "" : "s")}", $"{found.Count} discs in {folders} folder{(folders == 1 ? "" : "s")}");
     if (scanning) text = L.T("Procurando jogos...  ·  ", "Scanning...  ·  ") + text;
-    statusRight.Text = text + "  ·  " + Updater.Describe();
+    statusRight.Text = text;
+    UpdateHeader();
   }
 
   // ------------------------------------------------------------------ the library
@@ -378,18 +540,19 @@ sealed partial class MainWindow : Window {
     library.SetEntries(entries, startKey ?? Current?.Key ?? (Prefs.Text("last_game", "") is var lg && lg.Length > 0 ? lg : null) ?? "kit");
     if (startKey != null && entries.Any(x => x.Key == startKey)) startKey = null;
     if (Lib) {
-      var list = new List<ConsoleTabs.Tab> { new ConsoleTabs.Tab { Id = null, Text = L.T("Todos", "All"), Count = entries.Count } };
+      var list = new List<SideNav.Tab> { new SideNav.Tab { Id = null, Text = L.T("Todos os jogos", "All games"), Count = entries.Count } };
       foreach (string c in Consoles.Order) {
         int n = entries.Count(x => x.Console == c);
-        if (n > 0) list.Add(new ConsoleTabs.Tab { Id = c, Text = Consoles.Short(c), Count = n });
+        if (n > 0) list.Add(new SideNav.Tab { Id = c, Text = Consoles.Short(c), Count = n });
       }
-      string want = tabs.Selected ?? Prefs.Text("console_tab", "");
-      tabs.Set(list, want.Length > 0 ? want : null);
-      library.Console = tabs.Selected;
+      string want = nav.Selected ?? Prefs.Text("console_tab", "");
+      nav.Set(list, want.Length > 0 ? want : null);
+      library.Console = nav.Selected;
     }
     LoadCovers();
     UpdateCounts();
     UpdateEmpty();
+    UpdateHeader();
   }
 
   void LoadCovers() {
@@ -462,6 +625,7 @@ sealed partial class MainWindow : Window {
   // Enter / double-click / the panel's big button: whatever brings the game closer to playing.
   public async void PrimaryAction() {
     var e = Current;
+    if (e != null && Busy && IsCurrent(e)) { StopRunning(); return; }
     if (e == null || Busy) return;
     if (e.NoRuntime) { await Dialog.Info(this, e.Name, Texts.NoRuntimeNote(e)); return; }
     if (e.NeedsRecomp) { if (e.Known != null) DownloadRecomp(e.Known); return; }
@@ -499,11 +663,12 @@ sealed partial class MainWindow : Window {
     Rescan();
   }
 
-  public async void ManageFolders() {
-    if (!Lib) return;
-    await new FoldersWindow().ShowDialog(this);
-    ShowFolderHint();
-    Rescan();
+  public void ManageFolders() {
+    if (!Lib || page?.Key == "folders") return;
+    ShowPage(new AppPage {
+      Key = "folders", Title = L.T("Pastas de jogos", "Game folders"), Sub = L.T("Onde o launcher procura os seus discos", "Where the launcher looks for your discs"),
+      Content = new FoldersPage(this), Tool = navFolders, Left = Rescan,
+    });
   }
 
   public async void Rescan() {
@@ -513,7 +678,7 @@ sealed partial class MainWindow : Window {
     var folders = GameFolders.Load();
     if (folders.Count == 0) { found = new List<FoundDisc>(); BuildEntries(); RefreshStatus(); return; }
     scanning = true;
-    tbRefresh.IsEnabled = false;
+    headRefresh.IsEnabled = false;
     UpdateCounts();
     var r = registry;
     List<FoundDisc> result;
@@ -537,7 +702,7 @@ sealed partial class MainWindow : Window {
     catch (Exception ex) { result = found; AppendLog("scan: " + ex.Message); }
     if (cancel != scanCancel) return;
     scanning = false;
-    tbRefresh.IsEnabled = true;
+    headRefresh.IsEnabled = true;
     found = result;
     BuildEntries();
     RefreshStatus();
@@ -608,7 +773,7 @@ sealed partial class MainWindow : Window {
 
   async void AddGenericPort(string path, string boot) {
     if (Current != null && Current.Recomp != null && Current.Disc == path) recomp = Current.Recomp;
-    if (Busy || recomp == null || path == null) return;
+    if (Busy || recomp == null || path == null || await WaitForRecomp(recomp)) return;
     if (boot == null) recomp.Detect(path, out boot);
     if (boot == null) { await Dialog.Info(this, Title, L.T("Não foi possível ler este disco.", "This disc could not be read.")); return; }
     // No question here: the button already says what it does, and the recompilation starts at once.
@@ -626,26 +791,17 @@ sealed partial class MainWindow : Window {
     bool current = IsCurrent(e);
     if (current && !e.NoRuntime && e.Installed != Installed) { e.Installed = Installed; library.InvalidateVisual(); }
     library.Locked = busy;
-    bool runnable = e != null && !e.NoRuntime;
-    tbPlay.IsEnabled = current && runnable && Installed && !busy;
-    tbStop.IsEnabled = busy;
-    tbInstall.IsEnabled = e != null && runnable && !busy && (current || e.NoProfile || e.NeedsRecomp);
-    tbInstall.Text = e != null && e.NeedsRecomp ? L.T("Baixar", "Get") : e != null && e.NoProfile ? L.T("Recompilar", "Recompile") : current && Installed ? L.T("Reparar", "Repair") : L.T("Instalar", "Install");
-    tbSettings.IsEnabled = current && runnable && !e.NoProfile;
-    tbDeps.IsEnabled = current && runnable && !e.NoProfile;
-    tbRecomps.IsEnabled = !busy;
-    tbOpen.IsEnabled = !busy;
-    cancelButton.IsEnabled = busy;
-    cancelButton.Text = SetupRunning || !busy ? L.T("Parar", "Stop") : L.T("Fechar jogo", "Close game");
+    headOpen.IsEnabled = !busy;
+    UpdateNav();
     if (SetupRunning) statusLeft.Text = L.T("Instalando ", "Setting up ") + cfg.Game + L.T("... acompanhe no log. Pode demorar; deixe esta janela aberta.", "... follow it in the log. It takes a while; keep this window open.");
     else if (busy) statusLeft.Text = L.T("Em jogo: ", "Playing: ") + cfg.Game + L.T(". O launcher volta quando o jogo fechar.", ". The launcher comes back when the game closes.");
     else if (e == null) statusLeft.Text = "";
-    else if (e.NoRuntime) statusLeft.Text = L.T("Sem versão para ", "No version for ") + OS.Name + ": " + (e.Disc ?? e.Name);
-    else if (e.NeedsRecomp || e.Unsupported) statusLeft.Text = e.Disc ?? "";
-    else if (e.NoProfile) statusLeft.Text = L.T("Disco sem perfil: ", "Disc without a profile: ") + e.Disc;
-    else if (current && Installed) statusLeft.Text = L.T("Pronto para jogar  ·  ", "Ready to play  ·  ") + root;
+    else if (e.NoRuntime) statusLeft.Text = L.T("Sem versão para ", "No version for ") + OS.Name + ": " + (e.Disc != null ? FileOf(e.Disc) : e.Name);
+    else if (e.NeedsRecomp || e.Unsupported) statusLeft.Text = FileOf(e.Disc);
+    else if (e.NoProfile) statusLeft.Text = L.T("Disco sem perfil: ", "Disc without a profile: ") + FileOf(e.Disc);
+    else if (current && Installed) statusLeft.Text = L.T("Pronto para jogar", "Ready to play");
     else if (root == null) statusLeft.Text = L.T($"Não instalado. Precisa de cerca de {cfg.DiskGb} GB livres e {cfg.Minutes} minutos.", $"Not installed. About {cfg.DiskGb} GB free and {cfg.Minutes} minutes are needed.");
-    else if (e.Disc != null) statusLeft.Text = L.T("Disco encontrado: ", "Disc found: ") + e.Disc;
+    else if (e.Disc != null) statusLeft.Text = L.T("Disco encontrado: ", "Disc found: ") + FileOf(e.Disc);
     else statusLeft.Text = L.T("Sem disco. Escolha a ISO ou adicione a pasta dela.", "No disc. Choose the ISO or add its folder.");
     Title = TitleText() + (e != null ? "  ·  " + e.Name : "");
     RenderDetail();
@@ -661,27 +817,23 @@ sealed partial class MainWindow : Window {
     if (!manual && !Prefs.Bool("update_check", true)) return;
     var channel = Updater.Channel;
     LauncherRelease rel = null;
-    string target = null, local = null, label = null, error = null;
-    bool recompNewer = false;
-    Recomp r = null;
-    var all = registry?.Installed.Values.ToList() ?? new List<Recomp>();
-    await Task.Run(() => {
-      try { rel = Updater.Latest(channel); } catch (Exception ex) { error = ex.Message; }
-      foreach (var x in all) {
-        if (x.Repo == null) continue;
-        try {
-          string t = Updater.RecompTarget(x, channel, out string lb), lo = Updater.LocalHead(x);
-          if (r == null) { r = x; target = t; label = lb; local = lo; }
-          if (t != null && (lo == null || !string.Equals(lo, t, StringComparison.OrdinalIgnoreCase))) { r = x; target = t; label = lb; local = lo; recompNewer = true; break; }
-        } catch (Exception ex) { error = error ?? ex.Message; }
-      }
-    });
+    string error = null;
+    await Task.Run(() => { try { rel = Updater.Latest(channel); } catch (Exception ex) { error = ex.Message; } });
+    string newsError = await CheckRecompNews();
+    error = error ?? newsError;
+    // The first recompiler with news (the bar names one; the Recompilers page shows each).
+    string id = recompNews.Keys.FirstOrDefault(k => registry.Installed.ContainsKey(k) && !recompJobs.ContainsKey(k));
+    var r = id != null ? registry.Installed[id] : null;
+    var news = id != null ? recompNews[id] : null;
+    int more = recompNews.Count - (id != null ? 1 : 0);
     bool newer = Updater.IsNewer(rel, channel);
     bool launcherNewer = Updater.CanReplaceSelf && newer;
     bool launcherDownload = !Updater.CanReplaceSelf && newer && rel?.Page != null && !Updater.IsLocalBuild;
-    if (launcherNewer && !manual && Prefs.Bool("update_auto", true) && !Updater.IsLocalBuild && !Busy) { UpdateLauncher(rel); return; }
-    if (recompNewer && !manual && Prefs.Bool("update_recomp_auto", false) && !Busy) UpdateRecomp(r, target, label);
-    else if (launcherNewer || launcherDownload || recompNewer) {
+    bool recompNewer = r != null;
+    if (launcherNewer && !manual && Prefs.Bool("update_auto", true) && !Updater.IsLocalBuild && !AnyJob) { UpdateLauncher(rel); return; }
+    if (recompNewer && !manual && Prefs.Bool("update_recomp_auto", false)) {
+      foreach (var k in recompNews.Keys.ToList()) if (registry.Installed.TryGetValue(k, out var x)) UpdateRecomp(x, recompNews[k]);
+    } else if (launcherNewer || launcherDownload || recompNewer) {
       var actions = new List<KeyValuePair<string, Action>>();
       string msg;
       if (launcherNewer || launcherDownload) {
@@ -689,96 +841,53 @@ sealed partial class MainWindow : Window {
         if (launcherNewer) actions.Add(new KeyValuePair<string, Action>(L.T("Atualizar launcher", "Update launcher"), () => UpdateLauncher(rel)));
         else actions.Add(new KeyValuePair<string, Action>(L.T("Baixar", "Download"), () => OS.OpenUrl(rel.Page)));
         if (recompNewer) {
-          msg += L.T($"  O {r.Name} também tem novidades ({label}).", $"  {r.Name} has news too ({label}).");
-          actions.Add(new KeyValuePair<string, Action>(L.T("Atualizar ", "Update ") + r.Name, () => UpdateRecomp(r, target, label)));
+          msg += L.T($"  O {r.Name} também tem novidades ({news.Label}).", $"  {r.Name} has news too ({news.Label}).");
+          actions.Add(new KeyValuePair<string, Action>(L.T("Atualizar ", "Update ") + r.Name, () => UpdateRecomp(r, news)));
         }
       } else {
-        msg = L.T($"Há uma versão nova do {r.Name} ({label}{(target != null ? " " + target.Substring(0, 7) : "")}): perfis de jogos e correções.",
-                  $"A new version of {r.Name} is out ({label}{(target != null ? " " + target.Substring(0, 7) : "")}): game profiles and fixes.");
-        actions.Add(new KeyValuePair<string, Action>(L.T("Atualizar agora", "Update now"), () => UpdateRecomp(r, target, label)));
+        msg = L.T($"Há uma versão nova do {r.Name} ({news.Display}): perfis de jogos e correções.",
+                  $"A new version of {r.Name} is out ({news.Display}): game profiles and fixes.");
+        if (more > 0) msg += L.T($"  Mais {more} recompilador(es) também: veja em Recompiladores.", $"  {more} more recompiler(s) too: see Recompilers.");
+        actions.Add(new KeyValuePair<string, Action>(L.T("Atualizar agora", "Update now"), () => UpdateRecomp(r, news)));
+        if (more > 0 && Lib) actions.Add(new KeyValuePair<string, Action>(L.T("Recompiladores", "Recompilers"), ShowRecomps));
       }
       actions.Add(new KeyValuePair<string, Action>(L.T("Depois", "Later"), () => updateBar.IsVisible = false));
       updateBar.Show(Glyph.Update, Look.Blue, msg, actions.ToArray());
     } else if (manual) {
+      var first = registry?.Installed.Values.FirstOrDefault(x => x.Repo != null);
+      string local = first != null ? Updater.LocalHead(first) : null;
       await Dialog.Info(this, L.T("Atualizações", "Updates"), error != null
           ? L.T("Não foi possível procurar atualizações: ", "Could not check for updates: ") + error
           : L.T("Tudo atualizado.", "Everything is up to date.") + "\n\nLauncher: " + Updater.Describe() +
             (rel == null && channel == UpdateChannel.Nightly ? L.T(" (o canal nightly ainda não tem compilação)", " (the nightly channel has no build yet)") : "") +
-            (r != null && local != null ? "\n" + r.Name + ": " + local.Substring(0, Math.Min(7, local.Length)) : ""));
+            (first != null && local != null ? "\n" + first.Name + ": " + local.Substring(0, Math.Min(7, local.Length)) : ""));
     }
   }
 
   async void UpdateLauncher(LauncherRelease rel) {
-    if (Busy) return;
+    if (AnyJob) return;
     updateBar.IsVisible = false;
     SetLogVisible(true);
-    stepLabel.Text = L.T("Atualizando o launcher para ", "Updating the launcher to ") + rel.Display + "...";
-    try { await Task.Run(() => Updater.ReplaceSelf(rel, AppendLog)); }
+    var tab = logs.Open("launcher", L.T("Atualizar o launcher", "Update the launcher"));
+    tab.Begin(L.T("Atualizando o launcher para ", "Updating the launcher to ") + rel.Display + "...");
+    try { await Task.Run(() => Updater.ReplaceSelf(rel, tab.Append)); }
     catch (Exception ex) {
-      AppendLog(ex.Message);
-      stepLabel.Text = L.T("A atualização do launcher falhou.", "The launcher update failed.");
+      tab.Append(ex.Message);
+      tab.End(false, L.T("A atualização do launcher falhou.", "The launcher update failed."));
       return;
     }
+    LeavePage();
     Updater.Relaunch();
     Restart = false;
     Close();
   }
 
-  async void UpdateRecomp(Recomp target, string sha, string label) {
-    if (Busy || target == null || sha == null) return;
-    recomp = target;
-    updateBar.IsVisible = false;
-    SetLogVisible(true);
-    ClearLog();
-    stepLabel.Text = L.T("Atualizando ", "Updating ") + recomp.Name + " (" + label + ")...";
-    tbInstall.IsEnabled = tbOpen.IsEnabled = false;
-    var r = recomp;
-    try {
-      await Task.Run(() => { Updater.UpdateRecomp(r, sha, AppendLog); r.EnsureInstallerFiles(AppendLog); });
-      stepLabel.Text = r.Name + L.T(" atualizado.", " updated.");
-    } catch (Exception ex) {
-      AppendLog(ex.Message);
-      stepLabel.Text = L.T("A atualização parou. Veja o log.", "The update stopped. See the log.");
-    }
-    ReloadRecomp(game?.Id);
-  }
-
   // ------------------------------------------------------------------ install
 
-  void ClearLog() { lock (pendingLines) pendingLines.Clear(); logText.Clear(); log.Text = ""; }
-
-  // Lines from the setup arrive by the thousand during a build: they are kept here and shown a few times a second.
-  readonly List<string> pendingLines = new List<string>();
-  DispatcherTimer logTimer;
-
+  // A line of the job in progress (any thread); without one, the General tab.
   public void AppendLog(string line) {
     if (line == null) return;
-    lock (pendingLines) pendingLines.Add(line);
-    Dispatcher.UIThread.Post(() => {
-      if (logTimer != null) return;
-      logTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(150), DispatcherPriority.Background, (s, e) => FlushLog());
-      logTimer.Start();
-      FlushLog();
-    });
-  }
-
-  void FlushLog() {
-    List<string> lines;
-    lock (pendingLines) { lines = new List<string>(pendingLines); pendingLines.Clear(); }
-    if (lines.Count == 0) return;
-    foreach (string line in lines) { logText.Append(line).Append('\n'); StepFrom(line); }
-    if (logText.Length > 400000) logText.Remove(0, logText.Length - 300000);
-    log.Text = logText.ToString();
-    log.CaretIndex = log.Text.Length;
-  }
-
-  void StepFrom(string line) {
-    var m = Runner.StepLine.Match(line);
-    if (m.Success) {
-      progress.Maximum = int.Parse(m.Groups[2].Value);
-      progress.Value = int.Parse(m.Groups[1].Value) - 1;
-      stepLabel.Text = m.Groups[1].Value + "/" + m.Groups[2].Value + "   " + m.Groups[3].Value;
-    }
+    (job ?? logs.General).Append(line);
   }
 
   string DefaultInstallFolder() => Path.Combine(Texts.DefaultGamesFolder(), RepoName);
@@ -788,6 +897,7 @@ sealed partial class MainWindow : Window {
     if (Busy) return;
     if (Current != null && !IsCurrent(Current)) return;
     if (Current != null && Current.NoRuntime) { await Dialog.Info(this, Current.Name, Texts.NoRuntimeNote(Current)); return; }
+    if (Lib && await WaitForRecomp(recomp)) return;
     pendingSource = source;
     string target = root;
     if (target == null) {
@@ -797,20 +907,17 @@ sealed partial class MainWindow : Window {
       target = Path.Combine(parent, RepoName);
     }
     if (confirm && !await Dialog.Ask(this, cfg.Game, Texts.InstallPlan(cfg, root == null, source, target), L.T("Instalar", "Install"), L.T("Cancelar", "Cancel"))) return;
-    SetLogVisible(true);
-    ClearLog();
-    progress.Value = 0;
-    tbInstall.IsEnabled = false;
+    StartJob("game:" + (Current?.Key ?? cfg.Game), cfg.Game, L.T("Preparando...", "Starting..."));
     try {
       if (root == null) {
-        stepLabel.Text = L.T("Baixando o kit do port...", "Downloading the port kit...");
+        Step(L.T("Baixando o kit do port...", "Downloading the port kit..."));
         string t = target;
         root = await Task.Run(() => KitDownload.Fetch(cfg, t, AppendLog));
         if (Current != null) Current.Dir = root;
       }
     } catch (Exception ex) {
       AppendLog(ex.Message);
-      stepLabel.Text = L.T("O download do kit falhou.", "Downloading the kit failed.");
+      EndJob(false, L.T("O download do kit falhou.", "Downloading the kit failed."));
       RefreshStatus();
       return;
     }
@@ -825,13 +932,14 @@ sealed partial class MainWindow : Window {
     string source = pendingSource;
     if (source == null) {
       source = await Pickers.File(this, L.T("Escolha o disco do jogo: ", "Choose the game's disc: ") + cfg.Disc, L.T("Imagem de disco (*.iso)", "Disc image (*.iso)"), "*.iso");
-      if (source == null) { stepLabel.Text = L.T("Nenhum disco escolhido.", "No disc chosen."); return false; }
+      if (source == null) { EndJob(false, L.T("Nenhum disco escolhido.", "No disc chosen.")); return false; }
     }
     pendingSource = null;
     copying = new CancellationTokenSource();
     var token = copying.Token;
     RefreshStatus();
-    stepLabel.Text = L.T("Copiando os arquivos do jogo...", "Copying the game files...");
+    Step(L.T("Copiando os arquivos do jogo...", "Copying the game files..."));
+    var copyTab = job;
     AppendLog(L.T("== Arquivos do jogo (", "== Game files (") + source + ")");
     long shown = 0;
     try {
@@ -839,7 +947,7 @@ sealed partial class MainWindow : Window {
         long now = Environment.TickCount64;
         if (now - Interlocked.Read(ref shown) < 200 && done < total) return;
         Interlocked.Exchange(ref shown, now);
-        Dispatcher.UIThread.Post(() => stepLabel.Text = L.T("Copiando e conferindo os arquivos do jogo: ", "Copying and checking the game files: ") + (100 * done / Math.Max(1, total)) + "%");
+        copyTab?.SetStep(L.T("Copiando e conferindo os arquivos do jogo: ", "Copying and checking the game files: ") + (100 * done / Math.Max(1, total)) + "%");
       }, token));
       AppendLog(L.T("Arquivos do jogo copiados e conferidos.", "Game files copied and checked."));
       if (result.CanDeleteSource && autoLog == null && await Dialog.Ask(this, cfg.Game,
@@ -851,8 +959,8 @@ sealed partial class MainWindow : Window {
       return true;
     } catch (Exception ex) {
       AppendLog(ex.Message);
-      stepLabel.Text = token.IsCancellationRequested ? L.T("Cópia cancelada. O disco não foi alterado.", "Copy cancelled. The disc was not changed.")
-                                                     : L.T("A cópia dos arquivos do jogo parou: ", "Copying the game files stopped: ") + ex.Message;
+      EndJob(false, token.IsCancellationRequested ? L.T("Cópia cancelada. O disco não foi alterado.", "Copy cancelled. The disc was not changed.")
+                                                  : L.T("A cópia dos arquivos do jogo parou: ", "Copying the game files stopped: ") + ex.Message);
       return false;
     } finally {
       copying.Dispose();
@@ -863,7 +971,7 @@ sealed partial class MainWindow : Window {
   public void RunSetup(string only = null) {
     ProcessStartInfo psi;
     try { psi = Runner.Setup(Lib ? recomp : null, cfg, root, only, pendingSource, AppendLog); }
-    catch (Exception ex) { AppendLog(ex.Message); return; }
+    catch (Exception ex) { AppendLog(ex.Message); EndJob(false, ex.Message); return; }
     pendingSource = null;
     var p = new Process { StartInfo = psi, EnableRaisingEvents = true };
     p.OutputDataReceived += (s, e) => AppendLog(e.Data);
@@ -871,7 +979,7 @@ sealed partial class MainWindow : Window {
     p.Exited += (s, e) => Dispatcher.UIThread.Post(() => SetupFinished(p.ExitCode, only));
     running = p;
     runningSetup = true;
-    stepLabel.Text = L.T("Preparando...", "Starting...");
+    Step(L.T("Preparando...", "Starting..."));
     AppendLog("$ " + psi.FileName + " " + psi.Arguments);
     try {
       p.Start();
@@ -881,7 +989,7 @@ sealed partial class MainWindow : Window {
     } catch (Exception ex) {
       running = null;
       AppendLog(ex.Message);
-      stepLabel.Text = L.T("Não foi possível iniciar o setup.", "Could not start the setup.");
+      EndJob(false, L.T("Não foi possível iniciar o setup.", "Could not start the setup."));
     }
     RefreshStatus();
   }
@@ -891,17 +999,16 @@ sealed partial class MainWindow : Window {
     runningSetup = false;
     if (autoLog != null) Dispatcher.UIThread.Post(() => FinishAuto(code));
     if (only != null) {
-      stepLabel.Text = code == 0 ? L.T("Pronto.", "Done.") : L.T("Parou com erro. Veja o log (também em setup-log.txt).", "Stopped with an error. See the log (also in setup-log.txt).");
+      EndJob(code == 0, code == 0 ? L.T("Pronto.", "Done.") : L.T("Parou com erro. Veja o log (também em setup-log.txt).", "Stopped with an error. See the log (also in setup-log.txt)."));
       RefreshStatus();
       return;
     }
     if (code == 0 && Installed) {
-      progress.Value = progress.Maximum;
-      stepLabel.Text = L.T("Pronto! O jogo está instalado.", "Done! The game is installed.");
+      EndJob(true, L.T("Pronto! O jogo está instalado.", "Done! The game is installed."));
       if (Prefs.Bool("shortcut", true)) CreateShortcut();
     } else {
-      stepLabel.Text = L.T("A instalação parou. Veja o log (também em setup-log.txt) e tente de novo: as etapas prontas são puladas.",
-                           "Setup stopped. See the log (also in setup-log.txt) and try again: finished steps are skipped.");
+      EndJob(false, L.T("A instalação parou. Veja o log (também em setup-log.txt) e tente de novo: as etapas prontas são puladas.",
+                        "Setup stopped. See the log (also in setup-log.txt) and try again: finished steps are skipped."));
     }
     RefreshStatus();
   }
@@ -931,7 +1038,17 @@ sealed partial class MainWindow : Window {
   async void OnClosing(object sender, WindowClosingEventArgs e) {
     scanCancel?.Cancel();
     ++coverPass;
-    if (!Busy || closingConfirmed) return;
+    if (closingConfirmed) return;
+    if (!Busy && recompJobs.Count > 0) {
+      e.Cancel = true;
+      if (!await Dialog.Ask(this, Title, L.T("Um recompilador ainda está sendo baixado ou atualizado. Parar e fechar?", "A recompiler is still downloading or updating. Stop it and close?"),
+                            L.T("Parar e fechar", "Stop and close"), L.T("Voltar", "Back"), true)) { Restart = false; return; }
+      foreach (var c in recompJobs.Values.ToList()) c.Cancel();
+      closingConfirmed = true;
+      Close();
+      return;
+    }
+    if (!Busy) { LeavePage(); return; }
     e.Cancel = true;
     bool stop = await Dialog.Ask(this, Title, SetupRunning ? L.T("A instalação ainda está rodando. Parar e fechar?", "Setup is still running. Stop it and close?")
                                                           : L.T("O jogo ainda está aberto. Fechar o jogo e o launcher?", "The game is still open. Close the game and the launcher?"),
@@ -939,6 +1056,7 @@ sealed partial class MainWindow : Window {
     if (!stop) { Restart = false; return; }
     copying?.Cancel();
     if (running != null) OS.KillTree(running.Id);
+    foreach (var c in recompJobs.Values.ToList()) c.Cancel();
     closingConfirmed = true;
     Close();
   }
@@ -989,20 +1107,21 @@ sealed partial class MainWindow : Window {
 
   public async void SetLanguage(string mode) {
     if (mode == L.Mode) return;
-    if (Busy) { await Dialog.Info(this, Title, L.T("Espere terminar para trocar o idioma.", "Wait for it to finish before changing the language.")); return; }
+    if (AnyJob) { await Dialog.Info(this, Title, L.T("Espere terminar para trocar o idioma.", "Wait for it to finish before changing the language.")); return; }
+    LeavePage();
     L.Set(mode);
     NextGame = Current?.Key ?? game?.Id;
     Restart = true;
     Close();
   }
 
-  public async void SetTheme(string mode) {
-    if (Busy) { await Dialog.Info(this, Title, L.T("Espere terminar para trocar o tema.", "Wait for it to finish before changing the theme.")); return; }
-    Look.Apply(mode);
+  // The new colours at once, with everything open (no restart).
+  public void SetTheme(string mode) {
+    var roots = new List<Control> { this };
+    roots.AddRange(OwnedWindows);
+    Look.Switch(mode, roots);
     Look.Save();
-    NextGame = Current?.Key ?? game?.Id;
-    Restart = true;
-    Close();
+    (Application.Current as App)?.ApplyThemeVariant();
   }
 
   public async void About() {
@@ -1070,7 +1189,7 @@ sealed partial class MainWindow : Window {
       OnSelected();
       AppendLog("auto-install: " + key + " selected=" + (Current?.Key ?? "-") + " state=" + Current?.State + " disc=" + Current?.Disc);
       if (Current?.Key != key) { FinishAuto(2); return; }
-      if (only != null) { SetLogVisible(true); RunSetup(only); }
+      if (only != null) { StartJob("dep:" + only, cfg.Game, L.T("Preparando...", "Starting...")); RunSetup(only); }
       else Install(Current.Disc);
       if (!Busy) FinishAuto(3);
     };
@@ -1079,8 +1198,7 @@ sealed partial class MainWindow : Window {
   void FinishAuto(int code) {
     if (autoLog == null) return;
     AppendLog("auto-install: exit " + code + " installed=" + Installed);
-    FlushLog();
-    try { File.WriteAllText(autoLog, logText.ToString()); } catch (Exception) { }
+    try { File.WriteAllText(autoLog, logs.General.AllText + (job != null ? job.AllText : "")); } catch (Exception) { }
     autoLog = null;
     Close();
   }
@@ -1089,14 +1207,22 @@ sealed partial class MainWindow : Window {
 
   public string ShotFile;
 
-  // 0 library, 1 dependencies, 2 log, 3 PC settings, 4 list view, 5 recompilers, 6 patches, 7 cheats, 8 folders.
+  // 0 library, 1 dependencies, 2 log, 3 PC settings, 4 list view, 5 recompilers, 6 patches, 7 cheats, 8 controllers,
+  // 9 game folders (the pages open inside the window, as in the Windows launcher).
   public void ShotOnLoad(string file, int tab, int seconds) {
     ShotFile = file;
     Opened += async (o, e) => {
       Window target = this;
       // The library first (the game asked for with --game is selected when the scan finds it).
       for (int i = 0; i < 120 && (scanning || startKey != null); ++i) await Task.Delay(500);
-      if (tab == 2) { SetLogVisible(true); AppendLog("== 2/5 " + L.T("Exemplo de etapa", "Example step")); }
+      if (tab == 2) {
+        SetLogVisible(true);
+        var t = logs.Open("example", L.T("Atualizar PS2Recomp", "Update PS2Recomp"));
+        t.Begin(L.T("Baixando...", "Downloading..."), () => { }, L.T("Parar", "Stop"));
+        t.Append("git fetch --tags origin");
+        StartJob("example2", cfg.Game ?? "Game", "");
+        AppendLog("== 2/5 " + L.T("Exemplo de etapa", "Example step"));
+      }
       if (tab == 4) SetGrid(false);
       if (tab == 6 || tab == 7) {
         await Task.Delay(6000);
@@ -1105,19 +1231,18 @@ sealed partial class MainWindow : Window {
         pd.Show(this);
         target = pd;
       }
-      if (tab == 5) { var rd = new RecompsWindow(registry, this); rd.Show(this); target = rd; }
-      if (tab == 8) { var fd = new FoldersWindow(); fd.Show(this); target = fd; }
-      if (tab == 1 || tab == 3) {
-        var dlg = tab == 1 ? OpenDepsWindow() : OpenSettingsWindow();
-        dlg.Show(this);
-        target = dlg;
-      }
+      if (tab == 5) ShowRecomps();
+      if (tab == 8) { SetLogVisible(false, false); ShowControllers(); }
+      if (tab == 9) ManageFolders();
+      if (tab == 1) ShowDeps();
+      if (tab == 3) ShowSettings();
       await Task.Delay(seconds * 1000);
       App.Snapshot(target, file);
       if (target != this) target.Close();
       Close();
     };
   }
+
 }
 
 }

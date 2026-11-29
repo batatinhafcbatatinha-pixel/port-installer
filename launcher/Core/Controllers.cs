@@ -219,6 +219,17 @@ static class InputSettings {
     Ini.PutText(file, Section, key, value);
   }
   public static void Put(string key, int value, string gameDir) => Put(key, value.ToString(CultureInfo.InvariantCulture), gameDir);
+
+  // [audio] output= / input=: the sound output and microphone the games open (port_input_audio_output / _input), by
+  // the name the system gives the device; "" = the system default (in a game's file: the general choice).
+  public const string AudioSection = "audio";
+  public static string Audio(string key, string gameDir) =>
+      Ini.GetText(gameDir != null ? GameFile(gameDir) : GlobalFile, AudioSection, key);
+  public static void PutAudio(string key, string name, string gameDir) {
+    string file = gameDir != null ? GameFile(gameDir) : GlobalFile;
+    Directory.CreateDirectory(Path.GetDirectoryName(file));
+    Ini.PutText(file, AudioSection, key, name ?? "");
+  }
 }
 
 // SDL3 for the Controllers page. Windows: the pinned SDL3.dll, fetched once. Linux and macOS: the system's SDL3
@@ -266,6 +277,8 @@ static class Sdl {
   [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate short PadAxisFn(IntPtr pad, int axis);
   [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate byte PadButtonFn(IntPtr pad, int button);
   [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void FlushFn(uint min, uint max);
+  [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate IntPtr AudioDevicesFn(out int count);
+  [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate IntPtr AudioNameFn(uint id);
 
   static InitFn init; static SetHintFn setHint; static AddMappingsFn addMappings; static AddMappingFn addMapping;
   static GetJoysticksFn getJoysticks; static NameForIdFn nameForId; static GuidForIdFn guidForId;
@@ -275,6 +288,8 @@ static class Sdl {
   static MappingForGuidFn mappingForGuid;
   static IdNumberFn vendorForId, productForId; static TypeForIdFn padTypeForId;
   static OpenFn openPad; static CloseFn closePad; static PadAxisFn padAxis; static PadButtonFn padButton; static FlushFn flush;
+  static InitFn initSub; static AudioDevicesFn playbackDevices, recordingDevices; static AudioNameFn audioName;
+  static bool audioReady;
   static bool ready;
   public static string Error;
 
@@ -337,6 +352,9 @@ static class Sdl {
       openPad = Bind<OpenFn>("SDL_OpenGamepad"); closePad = Bind<CloseFn>("SDL_CloseGamepad");
       padAxis = Bind<PadAxisFn>("SDL_GetGamepadAxis"); padButton = Bind<PadButtonFn>("SDL_GetGamepadButton");
       flush = Bind<FlushFn>("SDL_FlushEvents");
+      initSub = Bind<InitFn>("SDL_InitSubSystem");
+      playbackDevices = Bind<AudioDevicesFn>("SDL_GetAudioPlaybackDevices"); recordingDevices = Bind<AudioDevicesFn>("SDL_GetAudioRecordingDevices");
+      audioName = Bind<AudioNameFn>("SDL_GetAudioDeviceName");
       setHint("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1");
       if (init(0x2000u | 0x200u) == 0) { Error = "SDL_Init"; return false; }   // gamepad + joystick
       addMappings(db);
@@ -379,6 +397,36 @@ static class Sdl {
     }
     if (ids != IntPtr.Zero) free(ids);
     return list;
+  }
+
+  // The sound outputs (recording: microphones) connected now, by the name the system gives them: the same names the
+  // games' audio backends list (WASAPI / PulseAudio / Core Audio), which port_input_audio_is compares.
+  public static List<string> AudioDevices(bool recording) {
+    var list = new List<string>();
+    if (Demo) {
+      list.AddRange(recording ? new[] { "Microfone (Realtek(R) Audio)", "Headset Microphone (Xbox Wireless Headset)" }
+                              : new[] { "Alto-falantes (Realtek(R) Audio)", "Headset Earphone (Xbox Wireless Headset)", "LG HDR 4K (NVIDIA High Definition Audio)" });
+      return list;
+    }
+    if (!ready) return list;
+    if (!audioReady) audioReady = initSub(0x10u) != 0;   // SDL_INIT_AUDIO, only now: it opens no device
+    if (!audioReady) return list;
+    IntPtr ids = (recording ? recordingDevices : playbackDevices)(out int count);
+    for (int i = 0; i < count; ++i) {
+      string name = Utf8(audioName((uint)Marshal.ReadInt32(ids, i * 4)));
+      if (!string.IsNullOrEmpty(name) && !list.Contains(name)) list.Add(name);
+    }
+    if (ids != IntPtr.Zero) free(ids);
+    return list;
+  }
+
+  static string Utf8(IntPtr p) {
+    if (p == IntPtr.Zero) return null;
+    int n = 0;
+    while (Marshal.ReadByte(p, n) != 0) ++n;
+    var bytes = new byte[n];
+    Marshal.Copy(p, bytes, 0, n);
+    return Encoding.UTF8.GetString(bytes);
   }
 
   // Once per frame before reading the Live controllers (nothing here reads SDL's event queue: it is emptied).

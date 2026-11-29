@@ -405,16 +405,82 @@ sealed class GameLibrary : Control {
   }
 }
 
-// The selected game, large, at the right of the library.
+// The selected game, large, at the right of the library. Hero (the game panel's top, as launcher/Widgets.cs): the cover
+// over a blurred, dimmed copy of itself that fills the whole width, with a round button at the top right that hides
+// the panel.
 sealed class CoverView : Control {
   public GameEntry Entry;
+  public bool Hero;
+  public event EventHandler CornerClick;
+  public string CornerTip = "";
+  Bitmap blurOf, blurred;
+  bool cornerHover;
+
+  Rect Corner { get { double d = 28; return new Rect(Bounds.Width - d - 10, 10, d, d); } }
+
+  protected override void OnPointerMoved(PointerEventArgs e) {
+    bool h = Hero && CornerClick != null && Corner.Contains(e.GetPosition(this));
+    if (h != cornerHover) {
+      cornerHover = h;
+      Cursor = h ? new Cursor(StandardCursorType.Hand) : Cursor.Default;
+      ToolTip.SetTip(this, h ? CornerTip : null);
+      InvalidateVisual();
+    }
+    base.OnPointerMoved(e);
+  }
+  protected override void OnPointerExited(PointerEventArgs e) { if (cornerHover) { cornerHover = false; InvalidateVisual(); } base.OnPointerExited(e); }
+  protected override void OnPointerReleased(PointerReleasedEventArgs e) {
+    if (Hero && e.InitialPressMouseButton == MouseButton.Left && Corner.Contains(e.GetPosition(this))) CornerClick?.Invoke(this, EventArgs.Empty);
+    base.OnPointerReleased(e);
+  }
+
+  // A soft blur: the picture shrunk to a few pixels, then stretched back with smooth filtering.
+  Bitmap Blurred(Bitmap cover) {
+    if (cover == blurOf && blurred != null) return blurred;
+    blurred?.Dispose();
+    blurOf = cover;
+    try { blurred = cover.CreateScaledBitmap(new PixelSize(12, 16), BitmapInterpolationMode.HighQuality); } catch (Exception) { blurred = null; }
+    return blurred;
+  }
+
   public override void Render(DrawingContext g) {
-    if (Entry == null) return;
-    double w = Math.Min(Bounds.Width, Bounds.Height / 1.38), h = w * 1.38;
-    var r = new Rect((Bounds.Width - w) / 2, 0, w, Math.Max(1, h - 6));
-    for (int i = 4; i >= 1; --i)
-      Look.FillRound(g, Color.FromArgb((byte)(Look.Dark ? 24 : 10), 0, 0, 0), new Rect(r.X - i, r.Y + i * 2, r.Width + i * 2, r.Height), 12);
+    var area = new Rect(Bounds.Size);
+    if (Hero) g.FillRectangle(Look.B(Look.Surface), area);
+    if (Entry == null) { DrawCorner(g); return; }
+    double top = 0, bottomRoom = 6;
+    if (Hero) {
+      top = 30; bottomRoom = 22;
+      using (g.PushClip(area)) {
+        var blur = Entry.Cover != null ? Blurred(Entry.Cover) : null;
+        if (blur != null) {
+          using (g.PushRenderOptions(new RenderOptions { BitmapInterpolationMode = BitmapInterpolationMode.HighQuality }))
+            g.DrawImage(blur, new Rect(blur.Size), new Rect(-area.Width * 0.1, -area.Height * 0.1, area.Width * 1.2, area.Height * 1.2));
+        } else {
+          GameLibrary.DrawCover(g, Entry, new Rect(-20, -20, area.Width + 40, area.Height + 40), 0, false);
+        }
+        // Dim it, then fade it into the panel's colour at the bottom.
+        g.FillRectangle(Look.B(Color.FromArgb((byte)(Look.Dark ? 110 : 40), 0, 0, 0)), area);
+        var fade = new Rect(0, area.Height * 0.55, area.Width, area.Height * 0.45 + 1);
+        var brush = new LinearGradientBrush { StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative), EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative) };
+        brush.GradientStops.Add(new GradientStop(Look.A(0, Look.Surface), 0));
+        brush.GradientStops.Add(new GradientStop(Look.Surface, 1));
+        g.FillRectangle(brush, fade);
+      }
+    }
+    double maxH = Bounds.Height - top - bottomRoom;
+    double w = Math.Min(Hero ? Bounds.Width * 0.5 : Bounds.Width, maxH / 1.38), h = w * 1.38;
+    var r = new Rect((Bounds.Width - w) / 2, top, Math.Max(1, w), Math.Max(1, Hero ? h : h - 6));
+    for (int i = 6; i >= 1; --i)
+      Look.FillRound(g, Color.FromArgb((byte)(Look.Dark || Hero ? 26 : 10), 0, 0, 0), new Rect(r.X - i, r.Y + i * 2, r.Width + i * 2, r.Height), 12);
     GameLibrary.DrawCover(g, Entry, r, 12, true);
+    DrawCorner(g);
+  }
+
+  void DrawCorner(DrawingContext g) {
+    if (!Hero || CornerClick == null) return;
+    var c = Corner;
+    g.DrawEllipse(Look.B(Color.FromArgb((byte)(cornerHover ? 150 : 90), 0, 0, 0)), null, c.Center, c.Width / 2, c.Height / 2);
+    Glyphs.Draw(g, Glyph.ChevronRight, new Rect(c.X + c.Width * 0.2, c.Y + c.Height * 0.2, c.Width * 0.6, c.Height * 0.6), Colors.White, 2);
   }
 }
 

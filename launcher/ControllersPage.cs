@@ -165,6 +165,41 @@ sealed partial class MainForm {
     Toggle("vibration", true, L.T("Ligada", "On"), L.T("Desligada", "Off"), L.T("Vibração", "Vibration"), null);
     Percent("vibration_strength", 100, 0, 200, 10, L.T("Força da vibração", "Vibration strength"), null);
 
+    // Audio: which output and microphone the games open -------------------------------------------------------------
+    NewCard(L.T("Áudio", "Audio"));
+    var audioLoaders = new List<Action>();   // again once SDL runs (it lists the devices)
+    void AudioChoice(string key, bool recording, string title, string help) {
+      var box = new ChoiceBox { Width = 360 };
+      var names = new List<string>();
+      box.SelectedIndexChanged += (o, e) => {
+        if (loading || box.Selected == null) return;
+        InputSettings.PutAudio(key, box.Selected.Value == 0 ? "" : names[box.Selected.Value - 1], scopeDir);
+      };
+      Action load = () => {
+        names.Clear();
+        names.AddRange(Sdl.AudioDevices(recording));
+        string chosen = InputSettings.Audio(key, scopeDir);
+        // still offered when it is not connected now, so opening the page does not lose the choice
+        if (chosen.Length > 0 && !names.Any(n => string.Equals(n, chosen, StringComparison.OrdinalIgnoreCase))) names.Add(chosen);
+        box.Items.Clear();
+        box.Items.Add(new ChoiceBox.Entry { Value = 0, Text = scopeDir != null ? L.T("Igual à de todos os jogos", "Same as every game") : L.T("Padrão do sistema", "System default") });
+        var live = Sdl.AudioDevices(recording);
+        for (int i = 0; i < names.Count; ++i)
+          box.Items.Add(new ChoiceBox.Entry { Value = i + 1, Text = live.Contains(names[i]) ? names[i] : names[i] + L.T("  (desconectado)", "  (not connected)") });
+        int at = names.FindIndex(n => string.Equals(n, chosen, StringComparison.OrdinalIgnoreCase));
+        box.SelectedIndex = at + 1;
+        box.Invalidate();
+      };
+      loaders.Add(load);
+      audioLoaders.Add(load);
+      AddRow(title, help, box);
+    }
+    AudioChoice("output", false, L.T("Saída de som", "Sound output"),
+        L.T("Caixas de som, fone ou TV. Se não estiver conectado quando o jogo abrir, ele usa o padrão do sistema.",
+            "Speakers, headphones or TV. When it is not connected as the game starts, the game uses the system default."));
+    AudioChoice("input", true, L.T("Microfone", "Microphone"),
+        L.T("Nos jogos que usam microfone.", "In games that use a microphone."));
+
     // Live reading ------------------------------------------------------------------------------------------------
     var lives = new Dictionary<int, Sdl.Live>();
     var states = new Dictionary<int, PadState>();
@@ -567,6 +602,7 @@ sealed partial class MainForm {
           if (content.IsDisposed) return;
           if (t.Result) {
             ReadPads(); live.Start();
+            loading = true; foreach (var a in audioLoaders) a(); loading = false;
             // Test aid (with PORT_PAD_DEMO): the controller set up in view.
             if (Sdl.Demo && Environment.GetEnvironmentVariable("PORT_PAD_DEMO_SELECT") != null) {
               var scroller = (ScrollableControl)stack.Parent;

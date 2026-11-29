@@ -1,5 +1,6 @@
 // The menus of the Linux/macOS launcher: the same File, Game, Settings, View and Updates menus as the Windows
-// launcher. One description of each menu becomes the window's menu bar on Linux and the system menu bar on macOS.
+// launcher. One description of each menu becomes the sidebar's Menu (every menu in one, as on Windows) and, on macOS,
+// also the system menu bar. Their shortcuts work without opening them.
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -25,7 +26,6 @@ sealed class MenuSpec {
 sealed class Menus {
   readonly MainWindow w;
   readonly List<KeyValuePair<KeyGesture, Action>> keys = new List<KeyValuePair<KeyGesture, Action>>();
-  Menu bar;
   public Menus(MainWindow window) { w = window; }
 
   static KeyModifiers Cmd => OS.Mac ? KeyModifiers.Meta : KeyModifiers.Control;
@@ -72,6 +72,7 @@ sealed class Menus {
     MenuSpec.Separator,
     new MenuSpec(L.T("Painel do jogo", "Game panel"), null) { Check = w.DetailVisible, Toggled = on => w.SetDetailVisible(on) },
     new MenuSpec("Log", null) { Check = w.LogVisible, Toggled = on => w.SetLogVisible(on) },
+    new MenuSpec(L.T("Log em tela cheia", "Log full window"), w.ToggleLogMax) { GestureText = "F11" },
     MenuSpec.Separator,
     new MenuSpec(L.T("Baixar capas da internet", "Download covers from the internet"), null) { Check = Prefs.Bool("online_covers", true), Toggled = on => { Prefs.Set("online_covers", on); w.ReloadCovers(); } },
     MenuSpec.Separator,
@@ -118,31 +119,27 @@ sealed class Menus {
     new MenuSpec(L.T("Sobre o launcher", "About the launcher"), w.About),
   };
 
-  // Linux: the menu bar inside the window. macOS: the system menu bar (returns null).
-  public Control Bar() {
+  // The shortcuts, and on macOS the system menu bar (Linux has the sidebar's Menu only, like Windows).
+  public void Install() {
     foreach (var top in Top()) if (top.Value != w.GameMenuItems) Collect(top.Value());
-    if (OS.Mac) {
-      var native = new NativeMenu();
-      foreach (var top in Top()) {
-        var sub = new NativeMenu();
-        var item = new NativeMenuItem(top.Key) { Menu = sub };
-        var build = top.Value;
-        sub.NeedsUpdate += (s, e) => FillNative(sub, build());
-        FillNative(sub, build());
-        native.Items.Add(item);
-      }
-      NativeMenu.SetMenu(w, native);
-      return null;
-    }
-    bar = new Menu { Background = Look.B(Look.Surface), Foreground = Look.B(Look.Text), FontSize = Look.Pt(9.5), Padding = new Avalonia.Thickness(8, 3, 0, 3) };
+    if (!OS.Mac) return;
+    var native = new NativeMenu();
     foreach (var top in Top()) {
-      var item = new MenuItem { Header = top.Key, Padding = new Avalonia.Thickness(8, 2) };
+      var sub = new NativeMenu();
+      var item = new NativeMenuItem(top.Key) { Menu = sub };
       var build = top.Value;
-      item.Items.Add(new MenuItem { Header = "-" });
-      item.SubmenuOpened += (s, e) => { if (ReferenceEquals(e.Source, item)) Fill(item.Items, build()); };
-      bar.Items.Add(item);
+      sub.NeedsUpdate += (s, e) => FillNative(sub, build());
+      FillNative(sub, build());
+      native.Items.Add(item);
     }
-    return new Border { Background = Look.B(Look.Surface), Child = bar };
+    NativeMenu.SetMenu(w, native);
+  }
+
+  // The sidebar's Menu: every menu of the menu bar as a submenu.
+  public ContextMenu AppMenu() {
+    var menu = new ContextMenu();
+    foreach (var top in Top()) menu.Items.Add(Item(new MenuSpec(top.Key, null) { Items = top.Value }));
+    return menu;
   }
 
   void Collect(List<MenuSpec> items) {
@@ -167,7 +164,7 @@ sealed class Menus {
 
   static Control Item(MenuSpec m) {
     if (m.IsSeparator) return new Separator();
-    var item = new MenuItem { Header = m.Text, IsEnabled = m.Enabled, InputGesture = m.Gesture };
+    var item = new MenuItem { Header = m.Text, IsEnabled = m.Enabled, InputGesture = m.Gesture ?? (m.GestureText != null ? KeyGesture.Parse(m.GestureText) : null) };
     if (m.Bold) item.FontWeight = FontWeight.SemiBold;
     if (m.Check != null) { item.ToggleType = MenuItemToggleType.CheckBox; item.IsChecked = m.Check.Value; }
     if (m.Items != null) {

@@ -91,6 +91,24 @@ int port_input_count(void);
 const char *port_input_device_name(int i);
 const char *port_input_device_guid(int i);
 
+/* ---------------------------------------------------------------- audio devices
+ * The sound output and microphone the player chose in the launcher (Controllers page, "Audio"): [audio] output= and
+ * input= in input.ini, the game's own file over the global one, as the device is named by the system (Windows: the
+ * name in Sound settings, "Speakers (Realtek(R) Audio)"). "" = the system default. game_dir NULL: the
+ * PORT_INPUT_GAME_DIR environment variable. They read the files themselves: no port_input_start needed. UTF-8. */
+const char *port_input_audio_output(const char *game_dir);
+const char *port_input_audio_input(const char *game_dir);
+/* Whether a device name a backend lists is the chosen one: the same name, or its start (waveOut cuts names at 31
+ * characters), ignoring case. */
+int port_input_audio_is(const char *chosen, const char *name);
+#if defined(_WIN32)
+/* waveOutOpen's device number for the chosen output; WAVE_MAPPER (the default) when none is chosen or connected. */
+unsigned port_input_waveout_device(const char *game_dir);
+/* The chosen device's endpoint id (input 0: output, 1: microphone), for XAudio2's CreateMasteringVoice (szDeviceId)
+ * or IMMDeviceEnumerator::GetDevice; NULL for the default or when it is not connected. */
+const wchar_t *port_input_audio_endpoint(const char *game_dir, int input);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

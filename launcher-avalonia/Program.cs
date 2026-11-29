@@ -1,5 +1,6 @@
 // The Linux/macOS launcher's start: the same command line as the Windows launcher (launcher/Program.cs):
-// --root <recompiler>, --game <id>, --theme dark|light, --lang pt|en, and the test aids --shot <png> [--shot-tab N],
+// --root <recompiler>, --game <id>, --theme dark|light, --lang pt|en, and the test aids --shot <png> [--shot-tab N] (tabs: see
+// MainWindow.ShotOnLoad; 8 = Controllers),
 // --detect, --add-disc, --check-updates; plus --left (open the window at the left edge of the screen).
 using System;
 using System.IO;
@@ -133,7 +134,7 @@ sealed class App : Application {
   }
 
   // Fluent's own parts (menus, text boxes, check boxes) follow the launcher's light or dark palette.
-  void ApplyThemeVariant() {
+  public void ApplyThemeVariant() {
     RequestedThemeVariant = Look.Dark ? ThemeVariant.Dark : ThemeVariant.Light;
     Resources["SystemAccentColor"] = Look.Accent;
     Resources["MenuFlyoutPresenterBackground"] = Look.B(Look.Surface2);

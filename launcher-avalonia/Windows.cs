@@ -1,6 +1,6 @@
-// The Linux/macOS launcher's other windows, like the Windows ones: message boxes, the one-line question, the game
-// folders list, the recompilers, the PC settings, the dependencies and the patches/cheats; and the system's
-// file and folder pickers.
+// The Linux/macOS launcher's other windows and pages, like the Windows ones: message boxes, the one-line question, the
+// PC settings and dependencies pages (they open inside the main window, Pages.cs), the patches/cheats window; and the
+// system's file and folder pickers.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -127,56 +127,6 @@ static class Pickers {
   }
 }
 
-// File > Game folders: the folders searched for discs.
-sealed class FoldersWindow : StyledWindow {
-  readonly StackPanel list = new StackPanel();
-  string selected;
-  public FoldersWindow() : base(L.T("Pastas de jogos", "Game folders"), 680, 440) {
-    MinWidth = 520; MinHeight = 340;
-    var head = Words(L.T("O launcher procura discos (.iso e pastas de disco extraído) nestas pastas e nas subpastas delas, e reconhece cada jogo pelo próprio disco.",
-                         "The launcher looks for discs (.iso and extracted disc folders) in these folders and their subfolders, and recognises each game from the disc itself."),
-                     Look.UI(), 10, Look.Text2, new Thickness(0, 0, 0, 14));
-    var card = new Card { Padding = new Thickness(6), Child = Scroller(list) };
-    var close = new FlatButton(L.T("Fechar", "Close"), ButtonKind.Primary, 120, 38);
-    close.Click += (s, e) => Close();
-    var remove = new FlatButton(L.T("Remover", "Remove"), ButtonKind.Secondary, 120, 38) { Margin = new Thickness(0, 0, 10, 0) };
-    remove.Click += (s, e) => {
-      if (selected == null) return;
-      GameFolders.Save(GameFolders.Load().Where(f => f != selected));
-      selected = null;
-      Fill();
-    };
-    var add = new FlatButton(L.T("Adicionar pastas...", "Add folders..."), ButtonKind.Blue, 170, 38) { Margin = new Thickness(0, 0, 10, 0) };
-    add.Click += async (s, e) => { GameFolders.Add(await Pickers.Folders(this, L.T("Escolha uma ou mais pastas com jogos", "Choose one or more folders with games"))); Fill(); };
-    var bar = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 14, 0, 0) };
-    bar.Children.Add(add); bar.Children.Add(remove); bar.Children.Add(close);
-    var dock = new DockPanel { Margin = new Thickness(24, 18, 24, 16) };
-    DockPanel.SetDock(head, Dock.Top); DockPanel.SetDock(bar, Dock.Bottom);
-    dock.Children.Add(head); dock.Children.Add(bar); dock.Children.Add(card);
-    Content = dock;
-    Fill();
-  }
-
-  void Fill() {
-    list.Children.Clear();
-    foreach (string f in GameFolders.Load()) {
-      string path = f;
-      bool exists = Directory.Exists(path);
-      var row = new Border { Height = 40, CornerRadius = new CornerRadius(6), Background = Look.B(path == selected ? Look.Selection : Look.Surface), Cursor = new Cursor(StandardCursorType.Hand) };
-      var line = new DockPanel();
-      var icon = new GlyphView(Glyph.Folder, exists ? Look.Accent : Look.Danger) { Width = 18, Height = 18, Margin = new Thickness(12, 0, 12, 0) };
-      DockPanel.SetDock(icon, Dock.Left);
-      line.Children.Add(icon);
-      var text = Words(path + (exists ? "" : L.T("   (não encontrada)", "   (not found)")), Look.UI(), 10, Look.Text, new Thickness(0), false);
-      text.VerticalAlignment = VerticalAlignment.Center;
-      line.Children.Add(text);
-      row.Child = line;
-      row.PointerPressed += (s, e) => { selected = path; Fill(); };
-      list.Children.Add(row);
-    }
-  }
-}
-
 // A line icon as a control.
 sealed class GlyphView : Control {
   readonly Glyph glyph;
@@ -185,131 +135,7 @@ sealed class GlyphView : Control {
   public override void Render(DrawingContext g) => Glyphs.Draw(g, glyph, new Rect(Bounds.Size), color);
 }
 
-// The Recompilers window: every recompiler the launcher knows, whether it is on this computer and whether it has a
-// version for this system; buttons to download one, point at a folder that already holds it, or open it.
-sealed class RecompsWindow : StyledWindow {
-  readonly RecompRegistry reg;
-  readonly StackPanel list = new StackPanel();
-  public KnownRecomp Download;
-  public bool Changed;
-
-  public RecompsWindow(RecompRegistry registry, Window owner) : base(L.T("Recompiladores", "Recompilers"), 860, 560) {
-    reg = registry;
-    var head = Words(L.T("Cada console tem o seu recompilador. Baixe os que quiser: só o código-fonte vem do GitHub, nada de nenhum jogo. Os jogos de cada um aparecem na aba do console.",
-                         "Each console has its own recompiler. Get the ones you want: only source code comes from GitHub, nothing from any game. Each one's games show up in its console tab."),
-                     Look.UI(), 10, Look.Text2, new Thickness(0, 0, 0, 14));
-    var dock = new DockPanel { Margin = new Thickness(26, 20, 26, 18) };
-    DockPanel.SetDock(head, Dock.Top);
-    dock.Children.Add(head);
-    dock.Children.Add(Scroller(list));
-    Content = dock;
-    Fill();
-  }
-
-  void Fill() {
-    list.Children.Clear();
-    foreach (var k in reg.Known) {
-      reg.Installed.TryGetValue(k.Id, out var r);
-      bool here = r != null ? r.Supported : k.Supported;
-      var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-      text.Children.Add(Words(k.Name, Look.Semi, 11.5, Look.Text, new Thickness(0)));
-      string sub = r != null ? L.T("Instalado", "Installed") + "  ·  " + r.Games.Count + L.T(" perfis de jogos", " game profiles") + "\n" + Compact(r.Root) : (L.Pt ? k.Pt : k.En);
-      text.Children.Add(Words(sub, Look.UI(), 10, r != null ? Look.Accent : Look.Text3, new Thickness(0, 4, 0, 0)));
-      if (!here) text.Children.Add(Words(L.T($"Ainda sem versão para {OS.Name}: os jogos dele só montam no Windows por enquanto.", $"No {OS.Name} version yet: its games only build on Windows for now."),
-                                         Look.UI(), 9.5, Look.Warn, new Thickness(0, 4, 0, 0)));
-      var buttons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-      if (r == null) {
-        var get = new FlatButton(L.T("Baixar", "Download"), ButtonKind.Primary, 120, 38) { Margin = new Thickness(0, 0, 8, 0), IsEnabled = here };
-        get.Click += (s, e) => { Download = k; Close(); };
-        var locate = new FlatButton(L.T("Já tenho...", "Locate..."), ButtonKind.Secondary, 120, 38);
-        locate.Click += (s, e) => Locate(k);
-        buttons.Children.Add(get);
-        buttons.Children.Add(locate);
-      } else {
-        var open = new FlatButton(L.T("Abrir pasta", "Open folder"), ButtonKind.Secondary, 130, 38) { Margin = new Thickness(0, 0, 8, 0) };
-        var root = r.Root;
-        open.Click += (s, e) => OS.OpenFolder(root);
-        buttons.Children.Add(open);
-        if (reg.Home != k.Id) {
-          var forget = new FlatButton(L.T("Tirar da lista", "Remove"), ButtonKind.Secondary, 130, 38);
-          forget.Click += async (s, e) => {
-            if (!await Dialog.Ask(this, Title, L.T($"Tirar o {k.Name} do launcher? A pasta fica no disco ({root}).", $"Remove {k.Name} from the launcher? The folder stays on disk ({root})."),
-                                  L.T("Tirar", "Remove"), L.T("Cancelar", "Cancel"))) return;
-            reg.Forget(k.Id); Changed = true; Fill();
-          };
-          buttons.Children.Add(forget);
-        }
-      }
-      var row = new DockPanel();
-      DockPanel.SetDock(buttons, Dock.Right);
-      row.Children.Add(buttons);
-      row.Children.Add(text);
-      list.Children.Add(new Card { Padding = new Thickness(18, 12, 14, 12), Margin = new Thickness(0, 0, 0, 10), Child = row });
-    }
-  }
-
-  static string Compact(string path) => path.Length <= 64 ? path : path.Substring(0, 18) + "..." + path.Substring(path.Length - 42);
-
-  async void Locate(KnownRecomp k) {
-    string dir = await Pickers.Folder(this, L.T("A pasta do ", "The folder of ") + k.Name);
-    if (dir == null) return;
-    Recomp r = null;
-    try { r = Recomp.Find(dir); } catch (Exception) { }
-    if (r == null || reg.Match(r)?.Id != k.Id) {
-      await Dialog.Info(this, Title, L.T("Esta pasta não é do ", "This folder is not ") + k.Name + ".");
-      return;
-    }
-    reg.Remember(k.Id, r.Root);
-    reg.Installed[k.Id] = r;
-    Changed = true;
-    Fill();
-  }
-}
-
 sealed partial class MainWindow {
-  // ------------------------------------------------------------------ recompilers
-
-  public async void ShowRecomps() {
-    if (!Lib || Busy) return;
-    var d = new RecompsWindow(registry, this);
-    await d.ShowDialog(this);
-    if (d.Download != null) DownloadRecomp(d.Download);
-    else if (d.Changed) Rescan();
-  }
-
-  string DefaultRecompParent() {
-    if (registry.Home != null && registry.Installed.TryGetValue(registry.Home, out var home)) return Path.GetDirectoryName(home.Root.TrimEnd(Path.DirectorySeparatorChar));
-    return Texts.DefaultGamesFolder();
-  }
-
-  async void DownloadRecomp(KnownRecomp k) {
-    if (Busy || k == null) return;
-    if (!k.Supported) { await Dialog.Info(this, k.Name, L.T($"O {k.Name} ainda não tem versão para {OS.Name}.", $"{k.Name} has no {OS.Name} version yet.")); return; }
-    string parent = DefaultRecompParent();
-    try { Directory.CreateDirectory(parent); } catch (Exception) { }
-    parent = await Pickers.Folder(this, L.T($"Onde guardar o {k.Name} (uma pasta {k.Folder} é criada dentro)", $"Where to keep {k.Name} (a {k.Folder} folder is created inside)"), parent);
-    if (parent == null) return;
-    string target = Path.Combine(parent, k.Folder);
-    SetLogVisible(true);
-    ClearLog();
-    stepLabel.Text = L.T("Baixando ", "Downloading ") + k.Name + "...";
-    tbRecomps.IsEnabled = tbInstall.IsEnabled = tbOpen.IsEnabled = false;
-    try {
-      string dir = File.Exists(Path.Combine(target, "launcher.json")) ? target : await Task.Run(() => Recomp.Download(k.Repo, k.Branch, target, AppendLog));
-      var r = Recomp.Load(dir);
-      if (r == null) throw new IOException(L.T("A pasta baixada não tem launcher.json.", "The downloaded folder has no launcher.json."));
-      r.EnsureInstallerFiles(AppendLog);
-      registry.Remember(k.Id, r.Root);
-      registry.Installed[k.Id] = r;
-      stepLabel.Text = k.Name + L.T(" pronto. Procurando os jogos dele nas suas pastas...", " ready. Looking for its games in your folders...");
-    } catch (Exception ex) {
-      AppendLog(ex.Message);
-      stepLabel.Text = L.T("O download parou. Veja o log.", "The download stopped. See the log.");
-    }
-    RefreshStatus();
-    Rescan();
-  }
-
   // ------------------------------------------------------------------ PC settings
 
   readonly Dictionary<Setting, Control> editors = new Dictionary<Setting, Control>();
@@ -321,12 +147,17 @@ sealed partial class MainWindow {
 
   public void ShowSettings() {
     if (Current == null || !IsCurrent(Current) || Current.NoProfile || Current.NoRuntime) return;
-    OpenSettingsWindow().ShowDialog(this);
+    LeavePage();
+    var content = BuildSettingsPage();
+    ShowPage(new AppPage {
+      Key = "settings", Title = L.T("Configurações do PC", "PC settings"), Sub = cfg.Game, Content = content,
+      Leaving = () => { if (dirty && root != null) SaveSettings(); dirty = false; },
+      Left = () => { editors.Clear(); rows.Clear(); monitorCombo = refreshCombo = null; },
+    });
   }
 
-  public Window OpenSettingsWindow() {
+  Control BuildSettingsPage() {
     editors.Clear(); rows.Clear(); monitorCombo = refreshCombo = null;
-    var w = new StyledWindow(L.T("Configurações do PC", "PC settings") + "  ·  " + cfg.Game, 920, 680) { MinWidth = 760, MinHeight = 480 };
     var stack = new StackPanel();
     settingsNote = Words("", Look.UI(), 9.5, Look.Text3, new Thickness(4, 0, 4, 14));
     stack.Children.Add(settingsNote);
@@ -383,15 +214,12 @@ sealed partial class MainWindow {
     buttons.Children.Add(defaultsButton); buttons.Children.Add(saveButton);
     DockPanel.SetDock(buttons, Dock.Right);
     bottom.Children.Add(buttons); bottom.Children.Add(saveState);
-    var dock = new DockPanel { Margin = new Thickness(26, 20, 26, 18) };
+    var dock = new DockPanel();
     DockPanel.SetDock(bottom, Dock.Bottom);
     dock.Children.Add(bottom);
     dock.Children.Add(StyledWindow.Scroller(stack));
-    w.Content = dock;
     LoadSettings();
-    w.Closing += (s, e) => { if (dirty && root != null) SaveSettings(); dirty = false; };
-    w.Closed += (s, e) => { editors.Clear(); rows.Clear(); monitorCombo = refreshCombo = null; };
-    return w;
+    return PageFrame(dock);
   }
 
   void Changed() {
@@ -491,11 +319,13 @@ sealed partial class MainWindow {
 
   public void ShowDeps() {
     if (Current == null || !IsCurrent(Current) || Current.NoProfile || Current.NoRuntime) return;
-    OpenDepsWindow().ShowDialog(this);
+    LeavePage();
+    Action left = null;
+    var content = BuildDepsPage(out left);
+    ShowPage(new AppPage { Key = "deps", Title = L.T("Dependências", "Dependencies"), Sub = cfg.Game, Content = content, Left = left });
   }
 
-  public Window OpenDepsWindow() {
-    var w = new StyledWindow(L.T("Dependências", "Dependencies") + "  ·  " + cfg.Game, 940, 600) { MinWidth = 760, MinHeight = 480 };
+  Control BuildDepsPage(out Action left) {
     var list = new StackPanel();
     var summary = Words("", Look.UI(), 10, Look.Text2, new Thickness(4, 0, 12, 0));
     summary.MaxWidth = 470;
@@ -506,7 +336,8 @@ sealed partial class MainWindow {
     var buttons = new List<FlatButton>();
     bool checking = false;
 
-    void Act(Action a) { w.Close(); Dispatcher.UIThread.Post(a); }
+    // A button of the page: back to the library, then act there (the log shows there).
+    void Act(Action a) { if (page?.Key == "deps") LeavePage(); Dispatcher.UIThread.Post(a); }
 
     void UpdateButtons() {
       bool busy = Busy;
@@ -593,24 +424,23 @@ sealed partial class MainWindow {
                                  "What building the game needs on this computer. Anything missing can be installed one by one or all at once."),
                              Look.UI(), 9.5, Look.Text3, new Thickness(4, 0, 4, 14)));
     stack.Children.Add(new Card { Child = list });
-    var dock = new DockPanel { Margin = new Thickness(26, 20, 26, 18) };
+    var dock = new DockPanel();
     DockPanel.SetDock(bottom, Dock.Bottom);
     dock.Children.Add(bottom);
     dock.Children.Add(StyledWindow.Scroller(stack));
-    w.Content = dock;
-    Action changed = () => { if (!Busy) Check(); else UpdateButtons(); };
+    bool busyBefore = Busy;
+    // Checked again when what runs ends (an install or a dependency started from here).
+    Action changed = () => { bool b = Busy; if (busyBefore && !b) Check(); else UpdateButtons(); busyBefore = b; };
     DepsChanged += changed;
-    w.Closed += (s, e) => DepsChanged -= changed;
+    left = () => DepsChanged -= changed;
     Check();
-    return w;
+    return PageFrame(dock);
   }
 
-  void InstallDep(Dep d) {
-    if (Busy || root == null) return;
+  async void InstallDep(Dep d) {
+    if (Busy || root == null || Lib && await WaitForRecomp(recomp)) return;
     if (d.Only == null) { Install(Current?.Disc); return; }
-    SetLogVisible(true);
-    ClearLog();
-    progress.Value = 0;
+    StartJob("dep:" + d.Only, d.Name + "  ·  " + cfg.Game, L.T("Preparando...", "Starting..."));
     RunSetup(d.Only);
   }
 
@@ -618,7 +448,7 @@ sealed partial class MainWindow {
 
   async void ShowPatches(PatchKind kind) {
     var e = Current;
-    if (!Lib || e == null || e.Game == null || e.Recomp == null || Busy) return;
+    if (!Lib || e == null || e.Game == null || e.Recomp == null || Busy || await WaitForRecomp(e.Recomp)) return;
     var d = new PatchesWindow(kind, PatchChoices.GameOf(e), e.Game.Dir, e.Recomp.Name);
     await d.ShowDialog(this);
     if (d.Applied && e.Console == "ps2") RunHotpatch(e);
@@ -627,20 +457,19 @@ sealed partial class MainWindow {
   void RunHotpatch(GameEntry e) {
     var psi = PatchChoices.Hotpatch(e);
     if (psi == null) { AppendLog("hotpatch: " + Path.Combine(e.Recomp.Root, "tools", "ps2port", "ps2port.py") + " missing"); return; }
-    SetLogVisible(true);
-    stepLabel.Text = L.T("Aplicando patches e cheats (só as funções alteradas são recompiladas)...", "Applying patches and cheats (only the changed functions are recompiled)...");
+    StartJob("patches:" + e.Key, L.T("Patches  ·  ", "Patches  ·  ") + e.Name, L.T("Aplicando patches e cheats (só as funções alteradas são recompiladas)...", "Applying patches and cheats (only the changed functions are recompiled)..."));
     var p = new Process { StartInfo = psi, EnableRaisingEvents = true };
     p.OutputDataReceived += (s, a) => AppendLog(a.Data);
     p.ErrorDataReceived += (s, a) => AppendLog(a.Data);
     p.Exited += (s, a) => Dispatcher.UIThread.Post(() => {
       running = null;
-      stepLabel.Text = p.ExitCode == 0 ? L.T("Patches e cheats prontos: valem na próxima vez que o jogo abrir.", "Patches and cheats ready: they apply the next time the game starts.")
-                                       : L.T("Os patches não foram aplicados. Veja o log.", "The patches were not applied. See the log.");
+      EndJob(p.ExitCode == 0, p.ExitCode == 0 ? L.T("Patches e cheats prontos: valem na próxima vez que o jogo abrir.", "Patches and cheats ready: they apply the next time the game starts.")
+                                              : L.T("Os patches não foram aplicados. Veja o log.", "The patches were not applied. See the log."));
       RefreshStatus();
     });
     running = p;
     runningSetup = false;
-    try { p.Start(); p.BeginOutputReadLine(); p.BeginErrorReadLine(); } catch (Exception ex) { running = null; AppendLog(ex.Message); }
+    try { p.Start(); p.BeginOutputReadLine(); p.BeginErrorReadLine(); } catch (Exception ex) { running = null; AppendLog(ex.Message); EndJob(false, ex.Message); }
     RefreshStatus();
   }
 }

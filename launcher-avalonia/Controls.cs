@@ -50,6 +50,7 @@ sealed class FlatButton : Drawn {
   string text;
   public double FontPt = 10.5;
   public Action<DrawingContext> Overlay;
+  public Func<Glyph> Icon;   // an icon-only button
   public string Text { get => text; set { text = value; InvalidateVisual(); } }
 
   public FlatButton(string text, ButtonKind kind, double width, double height) {
@@ -72,6 +73,10 @@ sealed class FlatButton : Drawn {
     if (border.A > 0) Look.StrokeRound(g, border, r, 7);
     if (IsFocused && IsEffectivelyEnabled && IsKeyboardFocusWithin) Look.StrokeRound(g, Look.Text, r, 7, 1.5);
     Look.DrawCentered(g, text, Look.Semi, FontPt, fg, R.Deflate(new Thickness(6, 0)));
+    if (Icon != null) {
+      double side = Math.Min(Bounds.Width, Bounds.Height) * 0.6;
+      Glyphs.Draw(g, Icon(), new Rect((Bounds.Width - side) / 2, (Bounds.Height - side) / 2, side, side), fg);
+    }
     Overlay?.Invoke(g);
   }
 }
@@ -241,37 +246,6 @@ static class Pill {
       : Color.FromRgb((byte)Math.Min(255, c.R + 30), (byte)Math.Min(255, c.G + 30), (byte)Math.Min(255, c.B + 30));
 }
 
-// A toolbar button: an icon over a short label, like an emulator's main toolbar.
-sealed class ToolButton : Drawn {
-  readonly Glyph glyph;
-  string text;
-  public Color? Tint;
-  public bool Checked;
-  public string Text { get => text; set { text = value; InvalidateVisual(); } }
-  public ToolButton(Glyph glyph, string text, double width = 74) {
-    this.glyph = glyph; this.text = text;
-    Width = Math.Max(width, Look.Measure(text, Look.UI(), 8.75).Width + 18);
-    Height = 58;
-    Margin = new Thickness(1, 0);
-  }
-  public override void Render(DrawingContext g) {
-    bool on = IsEffectivelyEnabled;
-    if (on && (hover || Checked)) Look.FillRound(g, down ? Look.Border : Checked ? Look.Surface2 : Look.Hover, new Rect(2, 3, Bounds.Width - 4, Bounds.Height - 6), 8);
-    var color = !on ? Look.DisabledText : Tint ?? (hover ? Look.Text : Look.Text2);
-    double s = 22;
-    Glyphs.Draw(g, glyph, new Rect((Bounds.Width - s) / 2, 8, s, s), color);
-    var ft = Look.Format(text, Look.UI(), 8.75, on ? (hover ? Look.Text : Look.Text2) : Look.DisabledText, Bounds.Width, TextAlignment.Center);
-    g.DrawText(ft, new Point(0, 33));
-  }
-}
-
-// A thin vertical line between toolbar groups.
-sealed class ToolSeparator : Control {
-  public ToolSeparator() { Width = 17; Height = 58; }
-  public override void Render(DrawingContext g) =>
-      g.DrawLine(Look.P(Look.Border), new Point(Math.Floor(Bounds.Width / 2) + 0.5, Bounds.Height * 0.22), new Point(Math.Floor(Bounds.Width / 2) + 0.5, Bounds.Height * 0.78));
-}
-
 // Two icon buttons side by side: list or grid.
 sealed class ViewSwitch : Drawn {
   public bool Grid;
@@ -294,45 +268,6 @@ sealed class ViewSwitch : Drawn {
       double s = 18;
       Glyphs.Draw(g, i == 0 ? Glyph.List : Glyph.Grid, new Rect(cell.X + (cell.Width - s) / 2, cell.Y + (cell.Height - s) / 2, s, s), on ? Look.Accent : Look.Text3);
     }
-  }
-}
-
-// The console tabs above the library: "All" and one tab per console that has games, each with its count.
-sealed class ConsoleTabs : Drawn {
-  public sealed class Tab { public string Id, Text; public int Count; }
-  public List<Tab> Tabs = new List<Tab>();
-  public string Selected;
-  int hot = -1;
-  readonly List<Rect> rects = new List<Rect>();
-  public event EventHandler Changed;
-  public ConsoleTabs() { Height = 44; }
-  public void Set(List<Tab> tabs, string selected) { Tabs = tabs; Selected = tabs.Any(t => t.Id == selected) ? selected : null; InvalidateVisual(); }
-  int HitTest(Point p) { for (int i = 0; i < rects.Count; ++i) if (rects[i].Contains(p)) return i; return -1; }
-  protected override void OnPointerMoved(PointerEventArgs e) { int h = HitTest(e.GetPosition(this)); if (h != hot) { hot = h; InvalidateVisual(); } base.OnPointerMoved(e); }
-  protected override void OnPointerExited(PointerEventArgs e) { hot = -1; base.OnPointerExited(e); }
-  protected override void OnPointerPressed(PointerPressedEventArgs e) {
-    int h = HitTest(e.GetPosition(this));
-    if (h >= 0 && h < Tabs.Count && Tabs[h].Id != Selected) { Selected = Tabs[h].Id; InvalidateVisual(); Changed?.Invoke(this, EventArgs.Empty); }
-    base.OnPointerPressed(e);
-  }
-  protected override void OnClick() { }
-  public override void Render(DrawingContext g) {
-    g.FillRectangle(Look.B(Look.Bg), R);
-    rects.Clear();
-    double x = 18, h = Bounds.Height;
-    for (int i = 0; i < Tabs.Count; ++i) {
-      var t = Tabs[i];
-      string text = t.Text + "  " + t.Count;
-      var size = Look.Measure(text, Look.Semi, 10);
-      var r = new Rect(x, 0, size.Width + 30, h);
-      rects.Add(r);
-      bool on = t.Id == Selected;
-      if (hot == i && !on) Look.FillRound(g, Look.Hover, new Rect(r.X, 6, r.Width, h - 14), 6);
-      Look.DrawCentered(g, text, Look.Semi, 10, on ? Look.Text : Look.Text3, new Rect(r.X, 0, r.Width, h - 3));
-      if (on) g.FillRectangle(Look.B(Look.Accent), new Rect(r.X + 8, h - 3, r.Width - 16, 3));
-      x += r.Width + 4;
-    }
-    g.DrawLine(Look.P(Look.Border), new Point(0, h - 0.5), new Point(Bounds.Width, h - 0.5));
   }
 }
 
