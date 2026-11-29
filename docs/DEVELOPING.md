@@ -48,6 +48,14 @@ status bar.
 - **Recompilers page**: It checks what each installed recompiler's channel offers (`Updater.News`); one
   with a newer commit gets **Update**, which turns into **Stop** while it runs (git is killed or the download ends; an
   extraction already started finishes). A game of a recompiler being updated waits for the update.
+- **Controllers page** (`launcher/ControllersPage.cs`, `launcher/PadView.cs`): every controller connected, in player
+  order, drawn live as its model (found by `Pads.StyleOf` from SDL's gamepad type and the USB ids: Xbox 360 / One /
+  Series, DualShock 3 / 4, DualSense, Switch Pro, Joy-Con, a standard pad, the raw buttons and axes of an unknown one,
+  a wheel). Clicking one shows it large; a click on a part of the picture maps it. A wheel turns as far as the real
+  one (`Pads.WheelDegrees`), shows its pedals, buttons and what the game gets, and has its own settings
+  (`wheel_<name>.<GUID>` in input.ini, read by `port_input` over the general `wheel_*`; `wheel_linearity` is the
+  steering curve). `PORT_PAD_DEMO=1` makes up controllers that move by themselves (`--shot-tab 8`,
+  `PORT_PAD_DEMO_SELECT=<id>`), to see the pictures without any.
 - **Pages** (`launcher/Pages.cs`): Recompilers, Game folders, Controllers, a game's PC settings and dependencies open
   inside the main window in place of the library, with a back arrow (and Esc); patches and cheats are still a window.
 - **Logo** (`launcher/Logo.cs`): drawn in vectors; `Launcher.exe --logo <folder>` writes `port-launcher.png` (copied to

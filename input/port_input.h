@@ -76,6 +76,9 @@ typedef struct PortInputSettings {
 void port_input_set_sdl_resolver(void *(*resolve)(const char *name));
 
 int port_input_start(const char *exe_dir, const char *game_dir);
+/* The steering a game sees from a wheel's raw -1..1 (dead zone %, sensitivity %, curve: 100 straight). Each wheel can
+ * have its own wheel_* settings in input.ini as wheel_<name>.<GUID>, over the general ones. */
+float port_input_shape_wheel(float steer, int deadzone, int sensitivity, int linearity);
 /* Once per frame, on the thread that reads the pads. */
 void port_input_update(void);
 /* Player index's controller as it stands after the last update. */

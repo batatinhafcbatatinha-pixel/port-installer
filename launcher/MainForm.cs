@@ -189,6 +189,7 @@ sealed partial class MainForm : Form {
       }
       if (tab == 4) { library.Grid = false; viewSwitch.Grid = false; viewSwitch.Invalidate(); }
       if (tab == 5) ShowRecomps();
+      if (tab == 8) { SetLogVisible(false); ShowControllers(); }
       if (tab == 6 || tab == 7) {
         // After the folder scan (the game must be in the library): open the window, picture it 12 s later.
         var opener = new System.Windows.Forms.Timer { Interval = 6000 };

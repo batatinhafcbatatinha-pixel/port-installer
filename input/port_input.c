@@ -82,8 +82,33 @@ static DWORD g_rumble_renew[PORT_INPUT_PADS], g_scan_at;
 
 static PortInputSettings g_set = {1, 100, 12, 100, 5, 100, 100, 2};
 static char g_controller[40] = "auto";
-static int g_wheel_axes[3] = {0, 2, 3}, g_pedals_full_at_min = 1;
+static int g_wheel_axes[3] = {0, 2, 3}, g_pedals_full_at_min = 1, g_wheel_linearity = 100;
 static uint32_t g_wheel_buttons[32];
+
+/* One wheel's own settings (keys "wheel_<name>.<GUID>"), over the general wheel_* ones; -1 = not set. Several wheels
+ * can be connected, each with its own axes, buttons and feel. */
+typedef struct {
+    char guid[40];
+    int sensitivity, deadzone, linearity, axes[3], pedals_full_at_min, has_buttons;
+    uint32_t buttons[32];
+} WheelSet;
+#define MAX_WHEELS 8
+static WheelSet g_wheels[MAX_WHEELS];
+static int g_wheel_count;
+
+static WheelSet *wheel_for(const char *guid, int create)
+{
+    for (int i = 0; i < g_wheel_count; i++)
+        if (!_stricmp(g_wheels[i].guid, guid))
+            return &g_wheels[i];
+    if (!create || g_wheel_count >= MAX_WHEELS)
+        return NULL;
+    WheelSet *w = &g_wheels[g_wheel_count++];
+    memset(w, 0, sizeof *w);
+    snprintf(w->guid, sizeof w->guid, "%s", guid);
+    w->sensitivity = w->deadzone = w->linearity = w->axes[0] = w->axes[1] = w->axes[2] = w->pedals_full_at_min = -1;
+    return w;
+}
 #define MAX_MAPPINGS 32
 static char g_mappings[MAX_MAPPINGS][512];
 static int g_mapping_count;
@@ -103,14 +128,32 @@ static uint32_t button_word(const char *w)
     return 0;
 }
 
-static void set_wheel_buttons(const char *list)
+/* "a,b,x,none,..." : what each of the wheel's buttons is, by its number ("none": nothing). */
+static void set_wheel_buttons_to(uint32_t *out, const char *list)
 {
     char copy[512];
     int n = 0;
-    memset(g_wheel_buttons, 0, sizeof g_wheel_buttons);
+    memset(out, 0, 32 * sizeof *out);
     snprintf(copy, sizeof copy, "%s", list);
     for (char *tok = strtok(copy, ", "); tok && n < 32; tok = strtok(NULL, ", "))
-        g_wheel_buttons[n++] = button_word(tok);
+        out[n++] = button_word(tok);
+}
+
+static void set_wheel_buttons(const char *list) { set_wheel_buttons_to(g_wheel_buttons, list); }
+
+/* wheel_<name>.<GUID> = value: one wheel's own setting. */
+static void read_wheel_key(const char *name, const char *guid, const char *value, int v)
+{
+    WheelSet *w = wheel_for(guid, 1);
+    if (!w) return;
+    if (!_stricmp(name, "wheel_sensitivity")) w->sensitivity = clampi(v, 10, 300);
+    else if (!_stricmp(name, "wheel_deadzone")) w->deadzone = clampi(v, 0, 30);
+    else if (!_stricmp(name, "wheel_linearity")) w->linearity = clampi(v, 50, 300);
+    else if (!_stricmp(name, "wheel_steering_axis")) w->axes[0] = clampi(v, 0, 15);
+    else if (!_stricmp(name, "wheel_throttle_axis")) w->axes[1] = clampi(v, 0, 15);
+    else if (!_stricmp(name, "wheel_brake_axis")) w->axes[2] = clampi(v, 0, 15);
+    else if (!_stricmp(name, "wheel_pedals_full_at_min")) w->pedals_full_at_min = v != 0;
+    else if (!_stricmp(name, "wheel_buttons")) { set_wheel_buttons_to(w->buttons, value); w->has_buttons = 1; }
 }
 
 static char *trim(char *s)
@@ -141,6 +184,12 @@ static void read_settings(const char *path)
         *eq = 0;
         char *key = trim(s), *value = trim(eq + 1);
         int v = atoi(value);
+        char *dot = strchr(key, '.');
+        if (dot && !_strnicmp(key, "wheel_", 6)) {
+            *dot = 0;
+            if (*value) read_wheel_key(key, dot + 1, value, v);
+            continue;
+        }
         if (!_stricmp(key, "controller")) snprintf(g_controller, sizeof g_controller, "%s", value);
         else if (!_stricmp(key, "vibration")) g_set.vibration = v != 0;
         else if (!_stricmp(key, "vibration_strength")) g_set.vibration_strength = clampi(v, 0, 200);
@@ -150,6 +199,7 @@ static void read_settings(const char *path)
         else if (!_stricmp(key, "mouse_sensitivity")) g_set.mouse_sensitivity = clampi(v, 10, 500);
         else if (!_stricmp(key, "wheel_sensitivity")) g_set.wheel_sensitivity = clampi(v, 10, 300);
         else if (!_stricmp(key, "wheel_deadzone")) g_set.wheel_deadzone = clampi(v, 0, 30);
+        else if (!_stricmp(key, "wheel_linearity")) g_wheel_linearity = clampi(v, 50, 300);
         else if (!_stricmp(key, "wheel_steering_axis")) g_wheel_axes[0] = clampi(v, 0, 15);
         else if (!_stricmp(key, "wheel_throttle_axis")) g_wheel_axes[1] = clampi(v, 0, 15);
         else if (!_stricmp(key, "wheel_brake_axis")) g_wheel_axes[2] = clampi(v, 0, 15);
@@ -179,6 +229,22 @@ static void shape_stick(float *x, float *y, int deadzone, int sensitivity)
     *y = *y / m * scaled;
     if (*x > 1.0f) *x = 1.0f; else if (*x < -1.0f) *x = -1.0f;
     if (*y > 1.0f) *y = 1.0f; else if (*y < -1.0f) *y = -1.0f;
+}
+
+/* The steering a game sees from the wheel's -1..1: the dead zone in the middle, the curve (100 = straight; more is
+ * gentler near the centre and quicker towards the ends), then the sensitivity (more turns fully with less rotation). */
+float port_input_shape_wheel(float steer, int deadzone, int sensitivity, int linearity)
+{
+    float dz = deadzone / 100.0f, mag = fabsf(steer);
+    if (mag <= dz)
+        return 0.0f;
+    float t = (mag - dz) / (1.0f - dz);
+    if (t > 1.0f) t = 1.0f;
+    if (linearity != 100)
+        t = powf(t, linearity / 100.0f);
+    t *= sensitivity / 100.0f;
+    if (t > 1.0f) t = 1.0f;
+    return steer > 0 ? t : -t;
 }
 
 static float shape_trigger(float t)
@@ -314,8 +380,10 @@ static void read_gamepad(Device *d, PortPad *p)
 static void read_joystick(Device *d, PortPad *p)
 {
     int axes = sdl.StickAxes(d->stick), buttons = sdl.StickButtons(d->stick);
+    const WheelSet *w = d->wheel ? wheel_for(d->guid, 0) : NULL;
+    const uint32_t *words = w && w->has_buttons ? w->buttons : g_wheel_buttons;
     for (int b = 0; b < buttons && b < 32; b++)
-        if (sdl.StickButton(d->stick, b)) p->buttons |= g_wheel_buttons[b];
+        if (sdl.StickButton(d->stick, b)) p->buttons |= words[b];
     if (sdl.StickHats(d->stick) > 0) {
         uint8_t hat = sdl.StickHat(d->stick, 0);
         if (hat & SDL_HAT_UP) p->buttons |= PORT_BTN_UP;
@@ -324,14 +392,17 @@ static void read_joystick(Device *d, PortPad *p)
         if (hat & SDL_HAT_RIGHT) p->buttons |= PORT_BTN_RIGHT;
     }
     if (d->wheel) {
-        float steer = g_wheel_axes[0] < axes ? sdl.StickAxis(d->stick, g_wheel_axes[0]) / 32767.0f : 0.0f;
-        float dz = g_set.wheel_deadzone / 100.0f, mag = fabsf(steer);
-        steer = mag <= dz ? 0.0f : (steer > 0 ? 1.0f : -1.0f) * (mag - dz) / (1.0f - dz) * (g_set.wheel_sensitivity / 100.0f);
-        p->lx = steer > 1.0f ? 1.0f : steer < -1.0f ? -1.0f : steer;
+        int axis_of[3], at_min = w && w->pedals_full_at_min >= 0 ? w->pedals_full_at_min : g_pedals_full_at_min;
+        for (int k = 0; k < 3; k++) axis_of[k] = w && w->axes[k] >= 0 ? w->axes[k] : g_wheel_axes[k];
+        float steer = axis_of[0] < axes ? sdl.StickAxis(d->stick, axis_of[0]) / 32767.0f : 0.0f;
+        p->lx = port_input_shape_wheel(steer,
+                                       w && w->deadzone >= 0 ? w->deadzone : g_set.wheel_deadzone,
+                                       w && w->sensitivity >= 0 ? w->sensitivity : g_set.wheel_sensitivity,
+                                       w && w->linearity >= 0 ? w->linearity : g_wheel_linearity);
         for (int k = 0; k < 2; k++) {
-            int axis = g_wheel_axes[1 + k];
-            float raw = axis < axes ? sdl.StickAxis(d->stick, axis) / 32767.0f : (g_pedals_full_at_min ? 1.0f : -1.0f);
-            float pedal = g_pedals_full_at_min ? (1.0f - raw) * 0.5f : (raw + 1.0f) * 0.5f;
+            int axis = axis_of[1 + k];
+            float raw = axis < axes ? sdl.StickAxis(d->stick, axis) / 32767.0f : (at_min ? 1.0f : -1.0f);
+            float pedal = at_min ? (1.0f - raw) * 0.5f : (raw + 1.0f) * 0.5f;
             pedal = pedal < 0.0f ? 0.0f : pedal > 1.0f ? 1.0f : pedal;
             if (k == 0) p->rt = pedal; else p->lt = pedal;
         }

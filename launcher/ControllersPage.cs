@@ -1,16 +1,57 @@
-// The Controllers window: which controller is player 1, remaps, dead zones, sensitivities (stick, mouse, wheel) and
-// vibration, for every game or for the selected one. It writes input.ini, which port_input (the input layer every
-// recompiler's runtime shares) reads when the game starts.
+// The Controllers page: every controller connected, each drawn live as its model (PadView), in player order; the one
+// clicked is shown large with its mapping (a click on a part of the drawing maps it) and, for a wheel, that wheel's
+// own settings. Then the dead zones and sensitivities of the sticks, the mouse and vibration, for every game or for
+// the selected one. It writes input.ini, which port_input (the input layer every recompiler's runtime shares) reads
+// when the game starts.
 using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace PortLauncher {
 
+// A connected controller on the page: a small live drawing, its player number and name; lit when it is the one set up.
+sealed class PlayerCard : Panel {
+  public bool Selected;
+  public readonly PadView View;
+  public readonly Label Player, Name2;
+  public PlayerCard(Controller c, PadState state, int player) {
+    SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+    Size = new Size(206, 176);
+    Margin = new Padding(0, 0, 12, 12);
+    Padding = new Padding(10, 8, 10, 8);
+    BackColor = Theme.Surface2;
+    Cursor = Cursors.Hand;
+    View = new PadView { Pad = c, State = state, Mini = true, BackColor = Theme.Surface2, Bounds = new Rectangle(10, 8, 186, 112), Cursor = Cursors.Hand };
+    Player = new Label { Text = L.T("JOGADOR ", "PLAYER ") + player + "  ·  " + Pads.StyleName(c.Style).ToUpperInvariant(), Font = Theme.Semi(7.75f),
+                         ForeColor = Theme.Accent, AutoSize = false, AutoEllipsis = true, Bounds = new Rectangle(12, 124, 182, 18), BackColor = Theme.Surface2 };
+    Name2 = new Label { Text = c.Name, Font = Theme.UI(9f), ForeColor = Theme.Text2, AutoSize = false, AutoEllipsis = true,
+                        Bounds = new Rectangle(12, 144, 182, 20), BackColor = Theme.Surface2 };
+    Controls.Add(View); Controls.Add(Player); Controls.Add(Name2);
+    foreach (Control x in Controls) { x.Click += (s, e) => OnClick(e); }
+  }
+  protected override void OnPaint(PaintEventArgs e) {
+    var g = e.Graphics;
+    g.Clear(Parent?.BackColor ?? Theme.Surface);
+    Theme.Smooth(g);
+    using (var path = Theme.Round(new RectangleF(1, 1, Width - 2.5f, Height - 2.5f), 10)) {
+      using (var b = new SolidBrush(BackColor)) g.FillPath(b, path);
+      using (var p = new Pen(Selected ? Theme.Accent : Theme.Border, Selected ? 2f : 1f)) g.DrawPath(p, path);
+    }
+  }
+}
+
 sealed partial class MainForm {
+  // A menu for a part of the controller picture (themed like the game menu).
+  static ContextMenuStrip PadMenu() {
+    var m = new ContextMenuStrip { Renderer = new DarkMenuRenderer(), ShowImageMargin = false, ShowCheckMargin = true, BackColor = Theme.Surface2, ForeColor = Theme.Text, Font = Theme.UI(9.5f) };
+    m.Closed += (s, e) => m.BeginInvoke(new Action(m.Dispose));
+    return m;
+  }
+
   void ShowControllers() {
     if (page?.Key == "pads") return;
     LeavePage();
@@ -31,12 +72,13 @@ sealed partial class MainForm {
     // Rows ------------------------------------------------------------------------------------------------------
     TableLayoutPanel card = null;
     bool firstRow = true;
-    void NewCard(string title) {
-      card = AddCard(stack, out _);
+    void NewCard(string title, TableLayoutPanel into = null) {
+      card = AddCard(into ?? stack, out _);
       card.Controls.Add(Words(title.ToUpperInvariant(), Theme.Semi(9.5f), Theme.Accent, new Padding(0, 0, 0, 4)));
       firstRow = true;
     }
-    void AddRow(string title, string help, Control editor) {
+    TableLayoutPanel AddRow(string title, string help, Control editor, TableLayoutPanel into = null) {
+      into = into ?? card;
       var row = new TableLayoutPanel { ColumnCount = 2, AutoSize = true, Anchor = AnchorStyles.Left | AnchorStyles.Right, BackColor = Theme.Surface, Margin = Padding.Empty, Padding = new Padding(0, 10, 0, 10) };
       row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
       row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 380));
@@ -48,9 +90,17 @@ sealed partial class MainForm {
       editor.Margin = Padding.Empty;
       editor.Anchor = AnchorStyles.Right;
       row.Controls.Add(editor, 1, 0);
-      if (!firstRow) card.Controls.Add(new Panel { Height = 1, BackColor = Theme.Border, Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = Padding.Empty });
+      if (!firstRow) into.Controls.Add(new Panel { Height = 1, BackColor = Theme.Border, Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = Padding.Empty });
       firstRow = false;
-      card.Controls.Add(row);
+      into.Controls.Add(row);
+      return row;
+    }
+    Slider PercentSlider(int min, int max, int step, Func<int> get, Action<int> put) {
+      var s = new Slider { Width = 360 };
+      s.Range(min, max, step);
+      s.ValueChanged += (o, e) => { if (!loading) put(s.Value); };
+      loading = true; s.Value = get(); loading = false;
+      return s;
     }
     void Percent(string key, int def, int min, int max, int step, string title, string help) {
       var s = new Slider { Width = 360 };
@@ -65,13 +115,6 @@ sealed partial class MainForm {
       loaders.Add(() => t.Checked = InputSettings.GetInt(key, scopeDir, def ? 1 : 0) != 0);
       AddRow(title, help, t);
     }
-    void Axis(string key, int def, string title) {
-      var b = new ChoiceBox { Width = 360 };
-      for (int i = 0; i < 8; ++i) b.Items.Add(new ChoiceBox.Entry { Value = i, Text = L.T("Eixo ", "Axis ") + i });
-      b.SelectedIndexChanged += (o, e) => { if (!loading && b.Selected != null) InputSettings.Put(key, b.Selected.Value, scopeDir); };
-      loaders.Add(() => b.Select(InputSettings.GetInt(key, scopeDir, def), def));
-      AddRow(title, null, b);
-    }
 
     // Scope -----------------------------------------------------------------------------------------------------
     NewCard(L.T("Onde salvar", "Where to save"));
@@ -81,103 +124,32 @@ sealed partial class MainForm {
     AddRow(L.T("Configurações de", "Settings for"),
         L.T("As do jogo valem por cima das gerais, opção por opção.", "A game's own settings apply over the general ones, option by option."), scope);
 
-    // Controllers -----------------------------------------------------------------------------------------------
-    NewCard(L.T("Controles", "Controllers"));
+    // Connected controllers, as players ---------------------------------------------------------------------------
+    NewCard(L.T("Controles conectados", "Connected controllers"));
     var status = Words(L.T("Procurando controles...", "Looking for controllers..."), Theme.UI(9.5f), Theme.Text2, new Padding(0, 6, 0, 6));
     card.Controls.Add(status);
+    var strip = new FlowLayoutPanel { AutoSize = true, WrapContents = true, BackColor = Theme.Surface, Margin = new Padding(0, 8, 0, 4),
+                                      Anchor = AnchorStyles.Left | AnchorStyles.Right, Padding = Padding.Empty };
+    card.Controls.Add(strip);
     var player = new ChoiceBox { Width = 360 };
     var connected = new List<Controller>();
     string chosenGuid = "auto";
+    Action refreshStrip = null;
     player.SelectedIndexChanged += (o, e) => {
       if (loading || player.Selected == null || player.Selected.Value == -2) return;   // -2: the saved choice, kept
       chosenGuid = player.Selected.Value < 0 ? "auto" : connected[player.Selected.Value].Guid;
       InputSettings.Put("controller", chosenGuid, scopeDir);
+      refreshStrip?.Invoke();
     };
     AddRow(L.T("Jogador 1", "Player 1"),
         L.T("Automático: o primeiro conectado. Os outros seguem como jogadores 2, 3...", "Automatic: the first one connected. The others follow as players 2, 3..."), player);
-    var refresh = new FlatButton(L.T("Atualizar lista", "Refresh list"), ButtonKind.Secondary, 160, 34);
-    AddRow(L.T("Controles conectados", "Connected controllers"), null, refresh);
 
-    // Remap -----------------------------------------------------------------------------------------------------
-    NewCard(L.T("Mapeamento de botões", "Button mapping"));
-    var remapPad = new ChoiceBox { Width = 360 };
-    AddRow(L.T("Controle", "Controller"),
-        L.T("Clique em Mudar e aperte o botão (ou mova o eixo) do controle. Fica salvo para esse modelo de controle.",
-            "Click Change, then press the button (or move the axis) on the controller. It is saved for that controller model."), remapPad);
-    var remapList = Stack(Theme.Surface);
-    card.Controls.Add(remapList);
-    var reset = new FlatButton(L.T("Restaurar padrão", "Restore default"), ButtonKind.Secondary, 160, 34);
-    AddRow(L.T("Mapeamento deste controle", "This controller's mapping"), null, reset);
+    // The controller being set up ------------------------------------------------------------------------------
+    var setupHost = Stack(Theme.Bg);
+    setupHost.Dock = DockStyle.None; setupHost.Anchor = AnchorStyles.Left | AnchorStyles.Right; setupHost.Margin = Padding.Empty;
+    stack.Controls.Add(setupHost);
 
-    Remap remap = null;
-    Controller remapping = null;
-    Sdl.Capture capture = null;
-    var timer = new Timer { Interval = 30 };
-    DateTime deadline = DateTime.MinValue;
-    Label waiting = null;
-    Action fillRemap = null;
-    string MappingKey(Controller c) => "mapping." + c.Guid;
-
-    void StopCapture() { timer.Stop(); capture?.Dispose(); capture = null; }
-    timer.Tick += (o, e) => {
-      var got = capture?.Poll();
-      if (got == null && DateTime.Now < deadline) return;
-      string target = waiting?.Tag as string;
-      StopCapture();
-      if (got != null && target != null && remap != null && remapping != null) {
-        remap.Set(target, got);
-        string m = remap.ToMapping(remapping);
-        InputSettings.Put(MappingKey(remapping), m, scopeDir);
-        Sdl.AddMapping(m);
-      }
-      fillRemap();
-    };
-
-    fillRemap = () => {
-      remapList.SuspendLayout();
-      remapList.Controls.Clear();
-      remapping = remapPad.Selected != null && remapPad.Selected.Value >= 0 ? connected[remapPad.Selected.Value] : null;
-      reset.Enabled = remapping != null;
-      if (remapping == null) {
-        remapList.Controls.Add(Words(L.T("Conecte um controle para mapear os botões.", "Connect a controller to map its buttons."), Theme.UI(9.5f), Theme.Text3, new Padding(0, 6, 0, 6)));
-        remapList.ResumeLayout();
-        return;
-      }
-      string saved = InputSettings.Get(MappingKey(remapping), scopeDir, "");
-      remap = Remap.Parse(string.IsNullOrEmpty(saved) ? Sdl.MappingFor(remapping) : saved);
-      foreach (string t in Remap.Targets) {
-        var row = new TableLayoutPanel { ColumnCount = 3, AutoSize = true, Anchor = AnchorStyles.Left | AnchorStyles.Right, BackColor = Theme.Surface, Margin = Padding.Empty, Padding = new Padding(0, 3, 0, 3) };
-        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 220));
-        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
-        row.Controls.Add(Words(Remap.Label(t), Theme.UI(10f), Theme.Text, new Padding(0, 6, 0, 0)), 0, 0);
-        var now = Words(remap.Fields.TryGetValue(t, out var src) ? src : L.T("(nenhum)", "(none)"), Theme.UI(10f), Theme.Text2, new Padding(0, 6, 0, 0));
-        now.Tag = t;
-        row.Controls.Add(now, 1, 0);
-        var change = new FlatButton(L.T("Mudar", "Change"), ButtonKind.Secondary, 100, 30) { Margin = Padding.Empty };
-        change.Click += (o, e) => {
-          if (capture != null) return;
-          capture = new Sdl.Capture(remapping);
-          if (!capture.Ok) { StopCapture(); return; }
-          waiting = now;
-          now.Text = L.T("aperte...", "press...");
-          now.ForeColor = Theme.Accent;
-          deadline = DateTime.Now.AddSeconds(6);
-          timer.Start();
-        };
-        row.Controls.Add(change, 2, 0);
-        remapList.Controls.Add(row);
-      }
-      remapList.ResumeLayout();
-    };
-    remapPad.SelectedIndexChanged += (o, e) => { if (!loading) { StopCapture(); fillRemap(); } };
-    reset.Click += (o, e) => {
-      if (remapping == null) return;
-      InputSettings.Put(MappingKey(remapping), "", scopeDir);
-      fillRemap();
-    };
-
-    // Sticks, mouse, wheel, vibration -----------------------------------------------------------------------------
+    // Sticks, mouse, vibration (every pad) -------------------------------------------------------------------------
     NewCard(L.T("Analógicos e gatilhos", "Sticks and triggers"));
     Percent("stick_sensitivity", 100, 10, 300, 5, L.T("Sensibilidade do analógico", "Stick sensitivity"),
         L.T("Acima de 100% chega ao máximo antes do fim do curso.", "Above 100% reaches full tilt before the end of travel."));
@@ -189,49 +161,372 @@ sealed partial class MainForm {
     Percent("mouse_sensitivity", 100, 10, 500, 5, L.T("Sensibilidade do mouse", "Mouse sensitivity"),
         L.T("Nos jogos que aceitam mouse para a câmera.", "In games that take the mouse for the camera."));
 
-    NewCard(L.T("Volante", "Wheel"));
-    Percent("wheel_sensitivity", 100, 10, 300, 5, L.T("Sensibilidade do volante", "Wheel sensitivity"),
-        L.T("Acima de 100% esterça tudo com menos giro.", "Above 100% steers fully with less rotation."));
-    Percent("wheel_deadzone", 2, 0, 30, 1, L.T("Zona morta do volante", "Wheel dead zone"), null);
-    Axis("wheel_steering_axis", 0, L.T("Eixo da direção", "Steering axis"));
-    Axis("wheel_throttle_axis", 2, L.T("Eixo do acelerador", "Throttle axis"));
-    Axis("wheel_brake_axis", 3, L.T("Eixo do freio", "Brake axis"));
-    Toggle("wheel_pedals_full_at_min", true, L.T("Mínimo = pisado", "Minimum = pressed"), L.T("Máximo = pisado", "Maximum = pressed"),
-        L.T("Pedais", "Pedals"), L.T("A maioria dos volantes informa o pedal pisado no valor mínimo.", "Most wheels report a pressed pedal at the minimum value."));
-
     NewCard(L.T("Vibração", "Vibration"));
     Toggle("vibration", true, L.T("Ligada", "On"), L.T("Desligada", "Off"), L.T("Vibração", "Vibration"), null);
     Percent("vibration_strength", 100, 0, 200, 10, L.T("Força da vibração", "Vibration strength"), null);
 
+    // Live reading ------------------------------------------------------------------------------------------------
+    var lives = new Dictionary<int, Sdl.Live>();
+    var states = new Dictionary<int, PadState>();
+    var views = new List<PadView>();
+    int selectedId = int.TryParse(Environment.GetEnvironmentVariable("PORT_PAD_DEMO_SELECT"), out int demoPick) ? demoPick : -1;
+    string signature = "";
+    int ticks = 0;
+    var live = new Timer { Interval = 16 };
+    PadState StateOf(Controller c) {
+      if (!states.TryGetValue(c.Id, out var st)) { states[c.Id] = st = new PadState(); lives[c.Id] = new Sdl.Live(c); }
+      return st;
+    }
+    void CloseLives() { foreach (var l in lives.Values) l.Dispose(); lives.Clear(); states.Clear(); }
+
+    // Capture: the next input pressed on a controller ----------------------------------------------------------------
+    Sdl.Capture capture = null;
+    var timer = new Timer { Interval = 30 };
+    DateTime deadline = DateTime.MinValue;
+    Action<RawInput> captured = null;
+    PadView bigView = null;
+    void StopCapture() { timer.Stop(); capture?.Dispose(); capture = null; if (bigView != null) bigView.Waiting = null; }
+    void StartCapture(Controller c, string waitingTarget, Label shows, Action<RawInput> done) {
+      if (capture != null) StopCapture();
+      capture = new Sdl.Capture(c);
+      if (!capture.Ok) { StopCapture(); return; }
+      if (shows != null) { shows.Text = L.T("aperte...", "press..."); shows.ForeColor = Theme.Accent; }
+      if (bigView != null) bigView.Waiting = waitingTarget;
+      captured = done;
+      deadline = DateTime.Now.AddSeconds(6);
+      timer.Start();
+    }
+    timer.Tick += (o, e) => {
+      var got = capture?.Poll();
+      if (got == null && DateTime.Now < deadline) return;
+      var done = captured;
+      StopCapture();
+      done?.Invoke(got);   // null: nothing came in time (the list is drawn again)
+    };
+
+    // Rebuild the big drawing and the settings of the controller set up.
+    Controller Selected() => connected.FirstOrDefault(c => c.Id == selectedId);
+    void FillSetup() {
+      StopCapture();
+      setupHost.SuspendLayout();
+      foreach (Control old in setupHost.Controls.Cast<Control>().ToList()) { setupHost.Controls.Remove(old); old.Dispose(); }
+      views.RemoveAll(v => !v.Mini);
+      bigView = null;
+      var c = Selected();
+      if (c != null) BuildSetup(c);
+      setupHost.ResumeLayout();
+    }
+
+    void BuildSetup(Controller c) {
+      int playerNo = Players().IndexOf(c) + 1;
+      NewCard(L.T("Jogador ", "Player ") + playerNo + "  ·  " + c.Name, setupHost);
+      var view = bigView = new PadView { Pad = c, State = StateOf(c), Height = 330, Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = new Padding(0, 8, 0, 4) };
+      views.Add(view);
+      card.Controls.Add(view);
+      string hint = c.Wheel
+          ? L.T("Gire o volante e pise nos pedais para ver ao vivo. Clique no volante, num pedal ou num botão do desenho para mudar o que ele faz.",
+                "Turn the wheel and press the pedals to see them live. Click the wheel, a pedal or a button in the picture to change what it does.")
+          : c.Gamepad
+          ? L.T("Mexa no controle para ver ao vivo. Para mapear, clique numa parte do desenho (ou em Mudar) e aperte o botão do controle que deve fazer essa função.",
+                "Use the controller to see it live. To map, click a part of the picture (or Change) and press the controller button that should do it.")
+          : L.T("O SDL não conhece este controle. Clique num botão ou num eixo do desenho e escolha o que ele é nos jogos.",
+                "SDL does not know this controller. Click a button or an axis in the picture and choose what it is in the games.");
+      card.Controls.Add(Words(hint, Theme.UI(9f), Theme.Text3, new Padding(0, 2, 0, 6)));
+      if (c.Wheel) WheelSetup(c, view); else PadSetup(c, view);
+    }
+
+    // Gamepads and unknown pads: SDL mapping strings per controller model ----------------------------------------
+    string MappingKey(Controller c) => "mapping." + c.Guid;
+    void SaveRemap(Controller c, Remap remap) {
+      string m = remap.ToMapping(c);
+      InputSettings.Put(MappingKey(c), m, scopeDir);
+      Sdl.AddMapping(m);
+    }
+
+    void PadSetup(Controller c, PadView view) {
+      firstRow = true;
+      string saved = InputSettings.Get(MappingKey(c), scopeDir, "");
+      var remap = Remap.Parse(string.IsNullOrEmpty(saved) ? Sdl.MappingFor(c) : saved);
+      var shows = new Dictionary<string, Label>();
+      var rows = new Dictionary<string, Control>();
+      var list = Stack(Theme.Surface);
+      list.Dock = DockStyle.None; list.Anchor = AnchorStyles.Left | AnchorStyles.Right; list.Margin = Padding.Empty;
+      void Capture(string t) {
+        if (!shows.TryGetValue(t, out var now)) return;
+        StartCapture(c, t, now, got => {
+          if (got != null) {
+            remap.Set(t, got);
+            SaveRemap(c, remap);
+            if (!c.Gamepad) { ReadPads(); return; }   // known now: drawn as a pad
+          }
+          now.Text = remap.Fields.TryGetValue(t, out var src) ? src : L.T("(nenhum)", "(none)");
+          now.ForeColor = Theme.Text2;
+        });
+      }
+      foreach (string t in Remap.Targets) {
+        var row = new TableLayoutPanel { ColumnCount = 3, AutoSize = true, Anchor = AnchorStyles.Left | AnchorStyles.Right, BackColor = Theme.Surface, Margin = Padding.Empty, Padding = new Padding(6, 3, 0, 3) };
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 220));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
+        row.Controls.Add(Words(Pads.Label(t, c.Style), Theme.UI(10f), Theme.Text, new Padding(0, 6, 0, 0)), 0, 0);
+        var now = Words(remap.Fields.TryGetValue(t, out var src) ? src : L.T("(nenhum)", "(none)"), Theme.UI(10f), Theme.Text2, new Padding(0, 6, 0, 0));
+        shows[t] = now;
+        row.Controls.Add(now, 1, 0);
+        var change = new FlatButton(L.T("Mudar", "Change"), ButtonKind.Secondary, 100, 30) { Margin = Padding.Empty };
+        change.Click += (o, e) => Capture(t);
+        row.Controls.Add(change, 2, 0);
+        // pointing at a row outlines its part in the picture
+        string target = t;
+        void Enter(object o, EventArgs e) { view.Highlight = target; row.BackColor = Theme.Hover; foreach (Control x in row.Controls) if (!(x is FlatButton)) x.BackColor = Theme.Hover; }
+        void Exit(object o, EventArgs e) {
+          if (row.ClientRectangle.Contains(row.PointToClient(Cursor.Position))) return;
+          if (view.Highlight == target) view.Highlight = null;
+          row.BackColor = Theme.Surface; foreach (Control x in row.Controls) if (!(x is FlatButton)) x.BackColor = Theme.Surface;
+        }
+        row.MouseEnter += Enter; row.MouseLeave += Exit;
+        foreach (Control x in row.Controls) { x.MouseEnter += Enter; x.MouseLeave += Exit; }
+        rows[t] = row;
+        list.Controls.Add(row);
+      }
+      if (c.Gamepad) card.Controls.Add(list);
+      // a part pointed at in the picture lights its row
+      view.PartHover += h => {
+        foreach (var kv in rows) {
+          bool on = h != null && (kv.Key == h || h == "@left" && kv.Key.StartsWith("left") && kv.Key != "leftshoulder" && kv.Key != "lefttrigger" ||
+                                  h == "@right" && kv.Key.StartsWith("right") && kv.Key != "rightshoulder" && kv.Key != "righttrigger");
+          var bg = on ? Theme.Hover : Theme.Surface;
+          kv.Value.BackColor = bg;
+          foreach (Control x in kv.Value.Controls) if (!(x is FlatButton)) x.BackColor = bg;
+        }
+      };
+      view.PartClick += (t, at) => {
+        if (t.StartsWith("@")) {
+          string side = t == "@left" ? "left" : "right";
+          var m = PadMenu();
+          foreach (var (target, text) in new[] { (side + "x", L.T("Horizontal (mexa o analógico para o lado)", "Horizontal (move the stick sideways)")),
+                                                  (side + "y", L.T("Vertical (mexa o analógico para cima ou baixo)", "Vertical (move the stick up or down)")),
+                                                  (side + "stick", L.T("Apertar o analógico", "Stick press")) }) {
+            var it = new ToolStripMenuItem(text) { ForeColor = Theme.Text };
+            it.Click += (o, e) => Capture(target);
+            m.Items.Add(it);
+          }
+          m.Show(at);
+        } else if (t.StartsWith("b") || t.StartsWith("ax")) {
+          // an unknown pad: the input clicked is what the game function chosen
+          bool isAxis = t.StartsWith("ax");
+          string source = isAxis ? "a" + t.Substring(2) : t;
+          var m = PadMenu();
+          m.Items.Add(new ToolStripLabel(PadView.PartName(t, c) + L.T(" é:", " is:")) { ForeColor = Theme.Text3 });
+          foreach (string target in Remap.Targets.Where(x => isAxis == (x.EndsWith("x") || x.EndsWith("y") || x.EndsWith("trigger")) || !isAxis && x.EndsWith("trigger"))) {
+            if (target == "x" || target == "y") { if (isAxis) continue; }
+            var it = new ToolStripMenuItem(Pads.Label(target, PadStyle.Standard)) { ForeColor = Theme.Text, Checked = remap.Fields.TryGetValue(target, out var cur) && cur == source };
+            it.Click += (o, e) => { remap.Fields[target] = source; SaveRemap(c, remap); ReadPads(); };
+            m.Items.Add(it);
+          }
+          m.Show(at);
+        } else if (t != "touchpad" && t != "misc" && Remap.Targets.Contains(t)) Capture(t);
+      };
+      var reset = new FlatButton(L.T("Restaurar padrão", "Restore default"), ButtonKind.Secondary, 160, 34);
+      reset.Click += (o, e) => { InputSettings.Put(MappingKey(c), "", scopeDir); ReadPads(); };
+      firstRow = true;
+      AddRow(L.T("Mapeamento deste controle", "This controller's mapping"),
+          L.T("Fica salvo para este modelo de controle.", "It is kept for this controller model."), reset);
+    }
+
+    // Wheels: each one its own feel, axes and buttons (wheel_<name>.<GUID>) ---------------------------------------------
+    void WheelSetup(Controller c, PadView view) {
+      firstRow = true;
+      int Get(string name, int def) => Pads.WheelInt(name, c, scopeDir, def);
+      void Put(string name, int v) { InputSettings.Put(Pads.WheelKey(name, c), v, scopeDir); }
+      void Sync() {
+        view.Deadzone = Get("wheel_deadzone", 2); view.Sensitivity = Get("wheel_sensitivity", 100); view.Linearity = Get("wheel_linearity", 100);
+        view.SteerAxis = Get("wheel_steering_axis", 0); view.ThrottleAxis = Get("wheel_throttle_axis", 2); view.BrakeAxis = Get("wheel_brake_axis", 3);
+        view.PedalsAtMin = Get("wheel_pedals_full_at_min", 1) != 0; view.Degrees = Pads.WheelDegrees(c);
+        view.WheelWords = Pads.WheelButtons(Pads.WheelText("wheel_buttons", c, scopeDir, Pads.WheelDefault));
+      }
+      Sync();
+      int degrees = Pads.WheelDegrees(c);
+      var sens = PercentSlider(10, 300, 5, () => Get("wheel_sensitivity", 100), v => { Put("wheel_sensitivity", v); Sync(); });
+      var turn = Words("", Theme.UI(9f), Theme.Text3, Padding.Empty);
+      void Turn() {
+        int s = Math.Max(10, view.Sensitivity);
+        turn.Text = L.T("Giro do volante: ", "Wheel rotation: ") + degrees + "°. " +
+                    (s == 100 ? L.T("O jogo esterça tudo no fim do giro.", "The game steers fully at the end of the rotation.")
+                              : s > 100 ? L.T("O jogo esterça tudo com ", "The game steers fully at ") + (int)Math.Round(degrees * 100.0 / s) + L.T("° de giro.", "° of rotation.")
+                                        : L.T("O jogo nunca esterça tudo (chega a ", "The game never steers fully (it reaches ") + s + "%).");
+      }
+      Turn();
+      sens.ValueChanged += (o, e) => Turn();
+      var sensRow = AddRow(L.T("Sensibilidade da direção", "Steering sensitivity"),
+          L.T("Acima de 100% o jogo esterça tudo com menos giro.", "Above 100% the game steers fully with less rotation."), sens);
+      ((TableLayoutPanel)sensRow.GetControlFromPosition(0, 0)).Controls.Add(turn);
+      AddRow(L.T("Curva da direção", "Steering curve"),
+          L.T("100% é reta. Mais deixa o centro mais suave (precisão nas retas); menos deixa o começo do giro mais rápido.",
+              "100% is straight. More makes the centre gentler (precision on straights); less makes the start of the turn quicker."),
+          PercentSlider(50, 300, 5, () => Get("wheel_linearity", 100), v => { Put("wheel_linearity", v); Sync(); }));
+      AddRow(L.T("Zona morta da direção", "Steering dead zone"), null,
+          PercentSlider(0, 30, 1, () => Get("wheel_deadzone", 2), v => { Put("wheel_deadzone", v); Sync(); }));
+
+      // the axes: captured by turning the wheel or pressing the pedal
+      var axisShows = new Dictionary<string, Label>();
+      void CaptureAxis(string key, string target) {
+        StartCapture(c, target, axisShows[key], got => {
+          var m = got == null ? null : Regex.Match(got.Source, @"a(\d+)$");
+          if (m != null && m.Success) Put(key, int.Parse(m.Groups[1].Value));
+          Sync();
+          axisShows[key].Text = L.T("Eixo ", "Axis ") + Get(key, 0);
+          axisShows[key].ForeColor = Theme.Text2;
+        });
+      }
+      foreach (var (key, target, title, def, help) in new[] {
+          ("wheel_steering_axis", "steer", L.T("Eixo da direção", "Steering axis"), 0, L.T("Clique em Mudar e gire o volante.", "Click Change and turn the wheel.")),
+          ("wheel_throttle_axis", "throttle", L.T("Eixo do acelerador", "Throttle axis"), 2, L.T("Clique em Mudar e pise no acelerador.", "Click Change and press the throttle.")),
+          ("wheel_brake_axis", "brake", L.T("Eixo do freio", "Brake axis"), 3, L.T("Clique em Mudar e pise no freio.", "Click Change and press the brake.")) }) {
+        var line = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = Theme.Surface };
+        var shows = Words(L.T("Eixo ", "Axis ") + Get(key, def), Theme.UI(10f), Theme.Text2, new Padding(0, 7, 16, 0));
+        shows.AutoSize = true;
+        axisShows[key] = shows;
+        var change = new FlatButton(L.T("Mudar", "Change"), ButtonKind.Secondary, 100, 30) { Margin = Padding.Empty };
+        string k2 = key, t2 = target;
+        change.Click += (o, e) => CaptureAxis(k2, t2);
+        line.Controls.Add(shows); line.Controls.Add(change);
+        AddRow(title, help, line);
+      }
+      var pedals = new ToggleSwitch { Width = 360, OnText = L.T("Mínimo = pisado", "Minimum = pressed"), OffText = L.T("Máximo = pisado", "Maximum = pressed") };
+      loading = true; pedals.Checked = Get("wheel_pedals_full_at_min", 1) != 0; loading = false;
+      pedals.CheckedChanged += (o, e) => { if (!loading) { Put("wheel_pedals_full_at_min", pedals.Checked ? 1 : 0); Sync(); } };
+      AddRow(L.T("Pedais", "Pedals"),
+          L.T("A maioria dos volantes informa o pedal pisado no valor mínimo. Se o desenho mostra o pedal cheio solto, troque.",
+              "Most wheels report a pressed pedal at the minimum value. If the picture shows the pedal full when released, switch it."), pedals);
+
+      // the buttons: what each one does in the games
+      var words = Pads.WheelButtons(Pads.WheelText("wheel_buttons", c, scopeDir, Pads.WheelDefault));
+      var wordShows = new Dictionary<string, Label>();
+      string ButtonsOf(string w) {
+        var idx = Enumerable.Range(0, words.Length).Where(i => words[i] == w).ToList();
+        return idx.Count == 0 ? L.T("(nenhum)", "(none)") : string.Join(", ", idx.Select(i => L.T("botão ", "button ") + i));
+      }
+      void SaveWords() {
+        InputSettings.Put(Pads.WheelKey("wheel_buttons", c), Pads.WheelButtonsText(words), scopeDir);
+        Sync();
+        foreach (var kv in wordShows) { kv.Value.Text = ButtonsOf(kv.Key); kv.Value.ForeColor = Theme.Text2; }
+      }
+      void Assign(int button, string w) {
+        for (int i = 0; i < words.Length; ++i) if (words[i] == w) words[i] = "none";
+        if (button >= 0 && button < words.Length) words[button] = w;
+        SaveWords();
+      }
+      var buttonsCard = Stack(Theme.Surface);
+      buttonsCard.Dock = DockStyle.None; buttonsCard.Anchor = AnchorStyles.Left | AnchorStyles.Right; buttonsCard.Margin = new Padding(0, 10, 0, 0);
+      buttonsCard.Controls.Add(Words(L.T("BOTÕES DO VOLANTE", "WHEEL BUTTONS"), Theme.Semi(8.5f), Theme.Text3, new Padding(0, 6, 0, 4)));
+      foreach (string w in Pads.WheelWords) {
+        var row = new TableLayoutPanel { ColumnCount = 3, AutoSize = true, Anchor = AnchorStyles.Left | AnchorStyles.Right, BackColor = Theme.Surface, Margin = Padding.Empty, Padding = new Padding(6, 3, 0, 3) };
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 220));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
+        row.Controls.Add(Words(Pads.WheelWordLabel(w), Theme.UI(10f), Theme.Text, new Padding(0, 6, 0, 0)), 0, 0);
+        var now = Words(ButtonsOf(w), Theme.UI(10f), Theme.Text2, new Padding(0, 6, 0, 0));
+        wordShows[w] = now;
+        row.Controls.Add(now, 1, 0);
+        var change = new FlatButton(L.T("Mudar", "Change"), ButtonKind.Secondary, 100, 30) { Margin = Padding.Empty };
+        string word = w;
+        change.Click += (o, e) => StartCapture(c, null, now, got => {
+          var m = got == null ? null : Regex.Match(got.Source, @"^b(\d+)$");
+          if (m != null && m.Success) Assign(int.Parse(m.Groups[1].Value), word); else SaveWords();
+        });
+        row.Controls.Add(change, 2, 0);
+        buttonsCard.Controls.Add(row);
+      }
+      var reset = new FlatButton(L.T("Restaurar padrão", "Restore default"), ButtonKind.Secondary, 160, 34);
+      reset.Click += (o, e) => {
+        foreach (string k in new[] { "wheel_sensitivity", "wheel_deadzone", "wheel_linearity", "wheel_steering_axis", "wheel_throttle_axis", "wheel_brake_axis", "wheel_pedals_full_at_min", "wheel_buttons" })
+          InputSettings.Put(Pads.WheelKey(k, c), "", scopeDir);
+        FillSetup();
+      };
+      card.Controls.Add(buttonsCard);
+      firstRow = true;
+      AddRow(L.T("Configurações deste volante", "This wheel's settings"),
+          L.T("Cada volante guarda as suas; sem elas, valem as gerais.", "Each wheel keeps its own; without them the general ones apply."), reset);
+
+      view.PartClick += (t, at) => {
+        if (t == "steer") CaptureAxis("wheel_steering_axis", "steer");
+        else if (t == "throttle") CaptureAxis("wheel_throttle_axis", "throttle");
+        else if (t == "brake") CaptureAxis("wheel_brake_axis", "brake");
+        else if (t.StartsWith("b") && int.TryParse(t.Substring(1), out int b)) {
+          var m = PadMenu();
+          m.Items.Add(new ToolStripLabel(L.T("O botão ", "Button ") + b + L.T(" faz:", " does:")) { ForeColor = Theme.Text3 });
+          foreach (string w in Pads.WheelWords) {
+            var it = new ToolStripMenuItem(Pads.WheelWordLabel(w)) { ForeColor = Theme.Text, Checked = b < words.Length && words[b] == w };
+            string word = w;
+            it.Click += (o, e) => Assign(b, word);
+            m.Items.Add(it);
+          }
+          var none = new ToolStripMenuItem(L.T("Nada", "Nothing")) { ForeColor = Theme.Text, Checked = b < words.Length && words[b] == "none" };
+          none.Click += (o, e) => { if (b < words.Length) { words[b] = "none"; SaveWords(); } };
+          m.Items.Add(none);
+          m.Show(at);
+        }
+      };
+    }
+
     // Loading ---------------------------------------------------------------------------------------------------
+    // Player order as the games give it (port_input): the chosen one first, then the others as connected.
+    List<Controller> Players() {
+      var list = connected.ToList();
+      int pick = list.FindIndex(c => string.Equals(c.Guid, chosenGuid, StringComparison.OrdinalIgnoreCase));
+      if (pick > 0) { var first = list[pick]; list.RemoveAt(pick); list.Insert(0, first); }
+      return list;
+    }
+
+    void FillStrip() {
+      strip.SuspendLayout();
+      foreach (Control old in strip.Controls.Cast<Control>().ToList()) { strip.Controls.Remove(old); old.Dispose(); }
+      views.RemoveAll(v => v.Mini);
+      var players = Players();
+      for (int i = 0; i < players.Count; ++i) {
+        var c = players[i];
+        var pc = new PlayerCard(c, StateOf(c), i + 1) { Selected = c.Id == selectedId };
+        views.Add(pc.View);
+        pc.Click += (o, e) => {
+          if (selectedId == c.Id) return;
+          selectedId = c.Id;
+          foreach (var x in strip.Controls.OfType<PlayerCard>()) { x.Selected = x == pc; x.Invalidate(); }
+          FillSetup();
+        };
+        strip.Controls.Add(pc);
+      }
+      strip.Visible = players.Count > 0;
+      strip.ResumeLayout();
+    }
+
+    refreshStrip = () => { FillStrip(); FillSetup(); };
     void FillPads() {
       loading = true;
-      int keepRemap = remapPad.Selected?.Value ?? 0;
-      player.Items.Clear(); remapPad.Items.Clear();
+      player.Items.Clear();
       player.Items.Add(new ChoiceBox.Entry { Value = -1, Text = L.T("Automático", "Automatic") });
-      for (int i = 0; i < connected.Count; ++i) {
-        player.Items.Add(new ChoiceBox.Entry { Value = i, Text = connected[i].ToString() });
-        remapPad.Items.Add(new ChoiceBox.Entry { Value = i, Text = connected[i].ToString() });
-      }
+      for (int i = 0; i < connected.Count; ++i) player.Items.Add(new ChoiceBox.Entry { Value = i, Text = connected[i].ToString() });
       chosenGuid = InputSettings.Get("controller", scopeDir, "auto");
       int pick = connected.FindIndex(c => string.Equals(c.Guid, chosenGuid, StringComparison.OrdinalIgnoreCase));
       if (pick < 0 && chosenGuid != "auto")   // chosen before, not connected now: keep it listed
         player.Items.Add(new ChoiceBox.Entry { Value = -2, Text = L.T("Escolhido antes (desconectado)", "Chosen before (disconnected)") });
       player.Select(pick >= 0 ? pick : chosenGuid == "auto" ? -1 : -2, -1);
-      remapPad.Select(keepRemap, 0);
       loading = false;
+      if (connected.Count > 0 && connected.All(c => c.Id != selectedId)) selectedId = Players()[0].Id;
       status.Text = connected.Count == 0
-          ? L.T("Nenhum controle conectado.", "No controller connected.")
-          : string.Join("\n", connected.Select((c, i) => (i + 1) + ". " + c));
-      fillRemap();
+          ? L.T("Nenhum controle conectado. Conecte um e ele aparece aqui.", "No controller connected. Connect one and it shows up here.")
+          : L.T("Clique num controle para configurar. Mexa nele para ver ao vivo.", "Click a controller to set it up. Use it to see it live.");
+      FillStrip();
+      FillSetup();
     }
     void ReadPads() {
-      // The player's remaps, global then this game's, so the list shows what the games will see.
+      // The player's remaps, global then this game's, so the pictures show what the games will see.
       foreach (var c in Sdl.List()) {
         Sdl.AddMapping(Ini.GetText(InputSettings.GlobalFile, InputSettings.Section, "mapping." + c.Guid));
         if (gameDir != null) Sdl.AddMapping(Ini.GetText(InputSettings.GameFile(gameDir), InputSettings.Section, "mapping." + c.Guid));
       }
+      CloseLives();
       connected = Sdl.List();
+      signature = string.Join("|", connected.Select(x => x.Id + ":" + x.Gamepad));
       FillPads();
     }
     void LoadScope() {
@@ -240,13 +535,26 @@ sealed partial class MainForm {
       loading = false;
       FillPads();
     }
+
+    // ~60 times a second: read every controller and redraw; once a second: a controller plugged in or out.
+    live.Tick += (o, e) => {
+      if (content.IsDisposed) return;
+      Sdl.Update();
+      foreach (var kv in lives) kv.Value.Read(states[kv.Key]);
+      foreach (var v in views) v.Invalidate();
+      if (++ticks % 60 == 0) {
+        var now = Sdl.List();
+        string sig = string.Join("|", now.Select(x => x.Id + ":" + x.Gamepad));
+        if (sig != signature) ReadPads();
+      }
+    };
+
     scope.SelectedIndexChanged += (o, e) => { if (scope.Selected == null) return; StopCapture(); scopeDir = scope.Selected.Value == 1 ? gameDir : null; LoadScope(); };
-    refresh.Click += (o, e) => { if (Sdl.Start()) ReadPads(); };
 
     content.Controls.Add(Scroller(stack));
     ShowPage(new AppPage {
       Key = "pads", Title = L.T("Controles", "Controllers"), Sub = gameDir != null ? cfg.Game : null, Content = content, Tool = navPads,
-      Left = () => { StopCapture(); timer.Dispose(); },
+      Left = () => { StopCapture(); timer.Dispose(); live.Stop(); live.Dispose(); CloseLives(); },
     });
     loading = true;
     scope.SelectedIndex = 0;
@@ -257,7 +565,15 @@ sealed partial class MainForm {
       try {
         BeginInvoke(new Action(() => {
           if (content.IsDisposed) return;
-          if (t.Result) ReadPads();
+          if (t.Result) {
+            ReadPads(); live.Start();
+            // Test aid (with PORT_PAD_DEMO): the controller set up in view.
+            if (Sdl.Demo && Environment.GetEnvironmentVariable("PORT_PAD_DEMO_SELECT") != null) {
+              var scroller = (ScrollableControl)stack.Parent;
+              int y = setupHost.Top + int.Parse(Environment.GetEnvironmentVariable("PORT_PAD_DEMO_SCROLL") ?? "0");
+              scroller.AutoScrollPosition = new Point(0, y);
+            }
+          }
           else status.Text = L.T("Não foi possível listar os controles: ", "Could not list the controllers: ") + Sdl.Error;
         }));
       } catch (Exception) { }

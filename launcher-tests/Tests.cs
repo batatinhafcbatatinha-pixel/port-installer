@@ -206,6 +206,36 @@ static class Tests {
   }
 
   // An Xbox One / Series dump is a folder with MicrosoftGame.config: recognised, and made into a linked port.
+  static void TestPadModelsAndWheels() {
+    Equal("XboxSeries", new Controller { Gamepad = true, PadType = 3, Vendor = 0x045e, Product = 0x0b12 }.Style.ToString(), "Xbox Series by its product id");
+    Equal("XboxOne", new Controller { Gamepad = true, PadType = 3, Vendor = 0x045e, Product = 0x02ea }.Style.ToString(), "Xbox One");
+    Equal("PS5", new Controller { Gamepad = true, PadType = 6 }.Style.ToString(), "DualSense");
+    Equal("SwitchPro", new Controller { Gamepad = true, PadType = 7 }.Style.ToString(), "Switch Pro");
+    Equal("Standard", new Controller { Gamepad = true, PadType = 1 }.Style.ToString(), "another pad SDL knows");
+    Equal("Joystick", new Controller().Style.ToString(), "a pad SDL does not know");
+    Equal("Wheel", new Controller { Wheel = true, Gamepad = true }.Style.ToString(), "a wheel, even with a mapping");
+    Equal("B", Pads.Label("a", PadStyle.SwitchPro), "Nintendo's bottom button is B");
+    Equal("L1", Pads.Label("leftshoulder", PadStyle.PS4), "PlayStation shoulder");
+    Equal("900", Pads.WheelDegrees(new Controller { Wheel = true, Vendor = 0x046d, Product = 0xc24f }).ToString(), "G29 turns 900 degrees");
+    // the same steering the games get (port_input_shape_wheel)
+    Check(Pads.ShapeWheel(0.01f, 2, 100, 100) == 0f, "inside the dead zone");
+    Check(Math.Abs(Pads.ShapeWheel(0.51f, 2, 100, 100) - 0.5f) < 0.01f, "straight");
+    Check(Math.Abs(Pads.ShapeWheel(0.51f, 2, 100, 200) - 0.25f) < 0.01f, "curve 200%: gentler in the middle");
+    Check(Pads.ShapeWheel(-0.8f, 0, 200, 100) == -1f, "sensitivity 200%: full lock at half the rotation");
+    var words = Pads.WheelButtons("a,b,,x");
+    Equal("a,b,x", Pads.WheelButtonsText(words), "wheel buttons round trip (empty entries skipped)");
+    words[5] = "start";
+    Equal("a,b,x,none,none,start", Pads.WheelButtonsText(words), "a button with nothing is 'none' (port_input keeps the numbers)");
+    // one wheel's own settings over the general ones
+    string game = Temp();
+    var wheel = new Controller { Wheel = true, Guid = "0300abcd" };
+    InputSettings.Put("wheel_sensitivity", 150, game);
+    Equal("150", Pads.WheelInt("wheel_sensitivity", wheel, game, 100).ToString(), "the general setting when the wheel has none");
+    InputSettings.Put(Pads.WheelKey("wheel_sensitivity", wheel), 220, game);
+    Equal("220", Pads.WheelInt("wheel_sensitivity", wheel, game, 100).ToString(), "the wheel's own setting");
+    Equal("150", Pads.WheelInt("wheel_sensitivity", new Controller { Wheel = true, Guid = "other" }, game, 100).ToString(), "another wheel keeps the general one");
+  }
+
   static void TestXboxSeriesDump() {
     string dump = Temp();
     File.WriteAllText(Path.Combine(dump, "MicrosoftGame.config"),
