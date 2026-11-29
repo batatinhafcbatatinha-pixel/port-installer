@@ -4,9 +4,12 @@ Details moved out of the README: how each part works, what each folder holds, ho
 
 ## How the launcher works
 
-The window works like an emulator's game list: a menu bar, a toolbar (open ISO, game folders, refresh, play, stop,
-install, settings, dependencies, log), the library as a list or a grid of covers with search and sorting, the selected
-game in a panel at the right, the setup log at the bottom and a status bar.
+The window is laid out like a game library (Playnite, Steam): a sidebar (`launcher/SideNav.cs`) with the library by
+console and each one's count, the tools (recompilers, game folders, controllers, log) and at the bottom **Menu**, which
+holds every menu of the old menu bar (their shortcuts work without opening it); a header with the shown console, the
+search, list or grid, rescan and Open ISO; the library as a list or a grid of covers; the selected game at the right,
+its cover over a blurred copy of itself, with one big button that plays, installs or stops; the log at the bottom and a
+status bar.
 
 - **Game folders** (File > Add game folders, or drop a folder on the window): the launcher searches them and their
   subfolders for `.iso` images and extracted disc folders and recognises each game from the disc; a found disc is used

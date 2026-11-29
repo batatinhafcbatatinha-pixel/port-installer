@@ -26,9 +26,12 @@ sealed partial class MainForm : Form {
   // Library mode: every installed recompiler (null for a single-game kit).
   RecompRegistry registry;
   bool Lib => registry != null;
-  ConsoleTabs tabs;
+  SideNav nav;
+  SideNav.Tool navRecomps, navFolders, navPads, navLog, navMenu;
+  ContextMenuStrip appMenu;
+  Label headTitle, headSub;
+  FlatButton headRefresh, headOpen;
   FlatButton emptyButton;
-  ToolButton tbRecomps;
   string pendingSource;       // the disc image the next setup copies the game from
   public string NextGame;
   public string NextSource => null;
@@ -47,7 +50,6 @@ sealed partial class MainForm : Form {
   PillLabel detailState;
   FlatButton detailPrimary, detailSettings, detailFolder;
   TableLayoutPanel detailFacts, detailStack;
-  ToolButton tbOpen, tbFolders, tbRefresh, tbPlay, tbStop, tbInstall, tbSettings, tbDeps;
   ViewSwitch viewSwitch;
   SearchBox search;
   Label statusLeft, statusRight;
@@ -95,7 +97,10 @@ sealed partial class MainForm : Form {
     Theme.DarkTitle(this);
 
     var menu = BuildMenu();
-    var toolbar = BuildToolbar();
+    appMenu = new ContextMenuStrip { Renderer = new DarkMenuRenderer(), BackColor = Theme.Surface2, ForeColor = Theme.Text, Font = Theme.UI(9.75f), ShowImageMargin = false };
+    foreach (var top in menu.Items.OfType<ToolStripMenuItem>().ToList()) { appMenu.Items.Add(top); PrepareDropDown(top); }
+    var header = BuildHeader();
+    BuildNav();
     folderBar = new InfoBar();
     updateBar = new InfoBar();
     var status = BuildStatusBar();
@@ -106,31 +111,29 @@ sealed partial class MainForm : Form {
         ? L.T("Nenhum jogo ainda. Adicione uma ou mais pastas onde ficam as suas ISOs: o launcher procura nelas (e nas subpastas), reconhece o console e o jogo de cada disco e mostra as capas.",
               "No games yet. Add one or more folders that hold your ISOs: the launcher searches them (and their subfolders), recognises each disc's console and game and shows the covers.")
         : "";
-    tabs = new ConsoleTabs { Visible = Lib };
-    tabs.Changed += (s, e) => { library.Console = tabs.Selected; Prefs.Set("console_tab", tabs.Selected ?? ""); UpdateEmpty(); };
-    library.ConsoleReset += (s, e) => { tabs.Selected = null; tabs.Invalidate(); };
+    nav.Changed += (s, e) => { library.Console = nav.Selected; Prefs.Set("console_tab", nav.Selected ?? ""); UpdateEmpty(); UpdateHeader(); };
+    library.ConsoleReset += (s, e) => { nav.Selected = null; nav.Invalidate(); UpdateHeader(); };
     emptyButton = new FlatButton(L.T("ADICIONAR PASTA DE JOGOS", "ADD A GAME FOLDER"), ButtonKind.Primary, 300, 48) { Font = Theme.Semi(11.5f), Visible = false };
     emptyButton.Click += (s, e) => AddFolders();
     library.Controls.Add(emptyButton);
     library.Resize += (s, e) => PlaceEmpty();
     library.SelectionChanged += (s, e) => OnSelected();
-    library.Activated += (s, e) => PrimaryAction();
+    library.Activated += (s, e) => { if (!Busy) PrimaryAction(); };
     library.MenuRequested += (entry, at) => GameMenu().Show(library, at);
     viewSwitch.Grid = library.Grid;
 
     // Docking order: the last added sits outermost.
     Controls.Add(library);
-    Controls.Add(tabs);
     Controls.Add(logSplitter);
     Controls.Add(logPanel);
     Controls.Add(detail);
     Controls.Add(detailRail);
     Controls.Add(updateBar);
     Controls.Add(folderBar);
-    Controls.Add(toolbar);
-    Controls.Add(menu);
+    Controls.Add(header);
     Controls.Add(status);
-    MainMenuStrip = menu;
+    Controls.Add(nav);
+    menu.Dispose();
     logPanel.Visible = logSplitter.Visible = Prefs.Bool("show_log", false);
     SetDetailVisible(Prefs.Bool("show_details", true));
 
@@ -175,7 +178,7 @@ sealed partial class MainForm : Form {
         StartJob("example2", cfg.Game ?? "Game", "");
         AppendLog("== 2/5 " + L.T("Exemplo de etapa", "Example step"));
       }
-      if (tab == 4) library.Grid = false;
+      if (tab == 4) { library.Grid = false; viewSwitch.Grid = false; viewSwitch.Invalidate(); }
       if (tab == 5) { ShowRecomps(); target = recompsDialog; }
       if (tab == 6 || tab == 7) {
         // After the folder scan (the game must be in the library): open the window, picture it 12 s later.
@@ -459,6 +462,7 @@ sealed partial class MainForm : Form {
     logPanel.Visible = on;
     logSplitter.Visible = on && !logMax;
     Prefs.Set("show_log", on);
+    if (navLog != null) { navLog.On = on; nav.Invalidate(); }
     if (logMenuItem != null && logMenuItem.Checked != on) logMenuItem.Checked = on;
   }
 
@@ -468,7 +472,6 @@ sealed partial class MainForm : Form {
     logMax = on;
     SuspendLayout();
     library.Visible = !on;
-    tabs.Visible = !on && Lib;
     logSplitter.Visible = !on && logPanel.Visible;
     logPanel.Dock = on ? DockStyle.Fill : DockStyle.Bottom;
     if (on) { detail.Visible = detailRail.Visible = false; } else SetDetailVisible(Prefs.Bool("show_details", true));
@@ -553,50 +556,88 @@ sealed partial class MainForm : Form {
 
   // ------------------------------------------------------------------ toolbar
 
-  Control BuildToolbar() {
-    var bar = new Panel { Dock = DockStyle.Top, Height = 72, BackColor = Theme.Surface, Padding = new Padding(10, 6, 16, 6) };
-    var line = new Panel { Dock = DockStyle.Bottom, Height = 1, BackColor = Theme.Border };
-    var left = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, BackColor = Theme.Surface, Padding = Padding.Empty };
-    tbOpen = new ToolButton(Glyph.Disc, L.T("Abrir ISO", "Open ISO"));
-    tbOpen.Click += (s, e) => ChooseDisc(null);
-    tbFolders = new ToolButton(Glyph.FolderAdd, L.T("Pastas", "Folders"));
-    tbFolders.Click += (s, e) => ManageFolders();
-    tbRefresh = new ToolButton(Glyph.Refresh, L.T("Atualizar", "Refresh"));
-    tbRefresh.Click += (s, e) => Rescan();
-    tbPlay = new ToolButton(Glyph.Play, L.T("Jogar", "Play")) { Tint = Theme.Accent };
-    tbPlay.Click += (s, e) => Play();
-    tbStop = new ToolButton(Glyph.Stop, L.T("Parar", "Stop")) { Tint = Theme.Danger };
-    tbStop.Click += (s, e) => StopRunning();
-    tbInstall = new ToolButton(Glyph.Install, L.T("Instalar", "Install"), 84);
-    tbInstall.Click += (s, e) => PrimaryInstall();
-    tbSettings = new ToolButton(Glyph.Gear, L.T("Configurar", "Settings"), 80);
-    tbSettings.Click += (s, e) => ShowSettings();
-    tbDeps = new ToolButton(Glyph.Box, L.T("Dependências", "Dependencies"), 92);
-    tbDeps.Click += (s, e) => ShowDeps();
-    var tbPads = new ToolButton(Glyph.Gamepad, L.T("Controles", "Controllers"), 84);
-    tbPads.Click += (s, e) => ShowControllers();
-    tbRecomps = new ToolButton(Glyph.Update, L.T("Recompiladores", "Recompilers"), 104);
-    tbRecomps.Click += (s, e) => ShowRecomps();
-    var tbLog = new ToolButton(Glyph.Log, "Log");
-    tbLog.Click += (s, e) => SetLogVisible(!logPanel.Visible);
-    left.Controls.AddRange(new Control[] { tbOpen, tbFolders, tbRefresh, new ToolSeparator(), tbPlay, tbStop, tbInstall, new ToolSeparator(), tbSettings, tbDeps, tbPads, tbRecomps, tbLog });
-    if (!Lib) { tbFolders.Visible = tbRefresh.Visible = tbRecomps.Visible = false; }
-
-    var right = new FlowLayoutPanel { Dock = DockStyle.Right, AutoSize = true, WrapContents = false, BackColor = Theme.Surface, Padding = new Padding(0, 12, 0, 0) };
-    viewSwitch = new ViewSwitch { Margin = new Padding(0, 0, 12, 0) };
-    viewSwitch.Changed += (s, e) => { if (library.Grid != viewSwitch.Grid) SetGrid(viewSwitch.Grid); };
-    search = new SearchBox(L.T("Procurar jogos", "Search games")) { Width = 260, Margin = Padding.Empty };
+  // The top of the library: what is shown (all games or one console) and how many, the search, list or grid,
+  // scan again, open a disc.
+  Control BuildHeader() {
+    var bar = new TableLayoutPanel { Dock = DockStyle.Top, Height = 76, ColumnCount = 5, BackColor = Theme.Bg, Padding = new Padding(28, 16, 20, 8) };
+    bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+    for (int i = 0; i < 4; ++i) bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+    var titles = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, BackColor = Theme.Bg, Margin = Padding.Empty, Anchor = AnchorStyles.Left };
+    headTitle = new Label { Text = Lib ? L.T("Todos os jogos", "All games") : cfg.Game, Font = Theme.Semi(17f), ForeColor = Theme.Text, AutoSize = true, Margin = Padding.Empty };
+    headSub = new Label { Text = "", Font = Theme.UI(9f), ForeColor = Theme.Text3, AutoSize = true, Margin = new Padding(2, 0, 0, 0) };
+    titles.Controls.Add(headTitle);
+    titles.Controls.Add(headSub);
+    search = new SearchBox(L.T("Procurar jogos  (Ctrl+F)", "Search games  (Ctrl+F)")) { Width = 280, Margin = new Padding(0, 0, 12, 0), Anchor = AnchorStyles.Right };
     search.Box.TextChanged += (s, e) => library.Filter = search.Box.Text;
     search.Box.KeyDown += (s, e) => {
       if (e.KeyCode == Keys.Escape) { search.Box.Text = ""; library.Focus(); e.SuppressKeyPress = true; }
       if (e.KeyCode == Keys.Down || e.KeyCode == Keys.Enter) { library.Focus(); e.SuppressKeyPress = true; }
     };
-    right.Controls.Add(viewSwitch);
-    right.Controls.Add(search);
-    bar.Controls.Add(left);
-    bar.Controls.Add(right);
-    bar.Controls.Add(line);
+    viewSwitch = new ViewSwitch { Margin = new Padding(0, 0, 8, 0), Anchor = AnchorStyles.Right };
+    viewSwitch.Changed += (s, e) => { if (library.Grid != viewSwitch.Grid) SetGrid(viewSwitch.Grid); };
+    var tip = new ToolTip();
+    headRefresh = new FlatButton("", ButtonKind.Ghost, 36, 34) { Icon = () => Glyph.Refresh, Margin = new Padding(0, 0, 8, 0), Anchor = AnchorStyles.Right, Visible = Lib };
+    headRefresh.Click += (s, e) => Rescan();
+    tip.SetToolTip(headRefresh, L.T("Procurar jogos de novo (F5)", "Rescan game folders (F5)"));
+    headOpen = new FlatButton(L.T("Abrir ISO", "Open ISO"), ButtonKind.Secondary, 112, 34) { Margin = Padding.Empty, Anchor = AnchorStyles.Right, Font = Theme.Semi(9.75f) };
+    headOpen.Click += (s, e) => ChooseDisc(null);
+    tip.SetToolTip(headOpen, L.T("Abrir uma imagem de disco (Ctrl+O)", "Open a disc image (Ctrl+O)"));
+    bar.Controls.Add(titles, 0, 0);
+    bar.Controls.Add(search, 1, 0);
+    bar.Controls.Add(viewSwitch, 2, 0);
+    bar.Controls.Add(headRefresh, 3, 0);
+    bar.Controls.Add(headOpen, 4, 0);
     return bar;
+  }
+
+  void UpdateHeader() {
+    if (headTitle == null || library == null) return;
+    if (!Lib) { headTitle.Text = cfg.Game; headSub.Text = Installed ? L.T("Pronto para jogar", "Ready to play") : L.T("Não instalado", "Not installed"); return; }
+    string c = nav?.Selected;
+    headTitle.Text = c == null ? L.T("Todos os jogos", "All games") : Consoles.Name(c);
+    var shown = library.Entries.Where(x => c == null || x.Console == c).ToList();
+    int ready = shown.Count(x => x.State == EntryState.Ready);
+    headSub.Text = scanning ? L.T("Procurando jogos nas suas pastas...", "Looking for games in your folders...")
+                 : L.T($"{shown.Count} jogo{(shown.Count == 1 ? "" : "s")}  ·  {ready} pronto{(ready == 1 ? "" : "s")} para jogar",
+                       $"{shown.Count} game{(shown.Count == 1 ? "" : "s")}  ·  {ready} ready to play");
+  }
+
+  // The sidebar: the library by console, the tools, the app menu (every menu of the old menu bar) at the bottom.
+  void BuildNav() {
+    nav = new SideNav { Footer = Updater.Describe() };
+    navRecomps = new SideNav.Tool { Icon = Glyph.Update, Text = L.T("Recompiladores", "Recompilers"), Click = ShowRecomps, Visible = Lib };
+    navFolders = new SideNav.Tool { Icon = Glyph.FolderAdd, Text = L.T("Pastas de jogos", "Game folders"), Click = ManageFolders, Visible = Lib };
+    navPads = new SideNav.Tool { Icon = Glyph.Gamepad, Text = L.T("Controles", "Controllers"), Click = ShowControllers };
+    navLog = new SideNav.Tool { Icon = Glyph.Log, Text = "Log", Click = () => SetLogVisible(!logPanel.Visible), On = Prefs.Bool("show_log", false) };
+    nav.Tools.AddRange(new[] { navRecomps, navFolders, navPads, navLog });
+    navMenu = nav.MenuRow = new SideNav.Tool { Icon = Glyph.List, Text = L.T("Menu", "Menu") };
+    navMenu.Click = () => {
+      var r = nav.BoundsOf(navMenu);
+      appMenu.Show(nav, new Point(r.X, r.Y), ToolStripDropDownDirection.AboveRight);
+    };
+  }
+
+  // The sidebar's signs: recompilers with an update, a job running in the log.
+  void UpdateNav() {
+    if (nav == null) return;
+    navRecomps.Badge = recompNews.Count;
+    navLog.Dot = AnyJob || logs != null && logs.Tabs.Any(t => t.Running);
+    navLog.On = logPanel.Visible;
+    nav.Invalidate();
+  }
+
+  // The shortcuts of the app menu work without opening it.
+  protected override bool ProcessCmdKey(ref Message msg, Keys keyData) {
+    if (appMenu != null && !appMenu.Visible && RunShortcut(appMenu.Items, keyData)) return true;
+    return base.ProcessCmdKey(ref msg, keyData);
+  }
+
+  static bool RunShortcut(ToolStripItemCollection items, Keys keys) {
+    foreach (var item in items.OfType<ToolStripMenuItem>()) {
+      if (item.ShortcutKeys == keys && item.Enabled && !item.HasDropDownItems) { item.PerformClick(); return true; }
+      if (item.HasDropDownItems && RunShortcut(item.DropDownItems, keys)) return true;
+    }
+    return false;
   }
 
   void OnKey(object sender, KeyEventArgs e) {
@@ -606,16 +647,16 @@ sealed partial class MainForm : Form {
   // ------------------------------------------------------------------ the selected game (right panel)
 
   void BuildDetail() {
-    detail = new Panel { Dock = DockStyle.Right, Width = 330, BackColor = Theme.Surface, Padding = new Padding(24, 22, 24, 18) };
+    detail = new Panel { Dock = DockStyle.Right, Width = 340, BackColor = Theme.Surface, Padding = Padding.Empty };
     var edge = new Panel { Dock = DockStyle.Left, Width = 1, BackColor = Theme.Border };
     var stack = detailStack = Stack(Theme.Surface);
-    detailCover = new CoverView { Height = 340, Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = new Padding(0, 0, 0, 18) };
-    detailName = Words("", Theme.Semi(15f), Theme.Text, new Padding(0, 0, 0, 4));
+    detailCover = new CoverView { Hero = true, Height = 340, Dock = DockStyle.Top };
+    detailName = Words("", Theme.Semi(16f), Theme.Text, new Padding(0, 0, 0, 2));
     detailSub = Words("", Theme.UI(9.5f), Theme.Text3, new Padding(0, 0, 0, 12));
-    detailState = new PillLabel { Margin = new Padding(0, 0, 0, 18) };
-    detailPrimary = new FlatButton(L.T("JOGAR", "PLAY"), ButtonKind.Primary, 280, 48) { Font = Theme.Semi(12f), Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = new Padding(0, 0, 0, 10) };
+    detailState = new PillLabel { Margin = new Padding(0, 0, 0, 16) };
+    detailPrimary = new FlatButton(L.T("JOGAR", "PLAY"), ButtonKind.Primary, 280, 50) { Font = Theme.Semi(12f), Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = new Padding(0, 0, 0, 10) };
     detailPrimary.Click += (s, e) => PrimaryAction();
-    var actions = new TableLayoutPanel { ColumnCount = 2, AutoSize = true, Anchor = AnchorStyles.Left | AnchorStyles.Right, BackColor = Theme.Surface, Margin = new Padding(0, 0, 0, 18) };
+    var actions = new TableLayoutPanel { ColumnCount = 2, AutoSize = true, Anchor = AnchorStyles.Left | AnchorStyles.Right, BackColor = Theme.Surface, Margin = new Padding(0, 0, 0, 8) };
     actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
     actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
     detailSettings = new FlatButton(L.T("Configurar", "Settings"), ButtonKind.Secondary, 130, 38) { Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = new Padding(0, 0, 5, 0) };
@@ -627,7 +668,6 @@ sealed partial class MainForm : Form {
     detailFacts = new TableLayoutPanel { ColumnCount = 1, AutoSize = true, Anchor = AnchorStyles.Left | AnchorStyles.Right, BackColor = Theme.Surface, Margin = Padding.Empty };
     detailFacts.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
     detailNote = Words("", Theme.UI(9f), Theme.Text3, new Padding(0, 14, 0, 0));
-    stack.Controls.Add(detailCover);
     stack.Controls.Add(detailName);
     stack.Controls.Add(detailSub);
     stack.Controls.Add(detailState);
@@ -635,19 +675,14 @@ sealed partial class MainForm : Form {
     stack.Controls.Add(actions);
     stack.Controls.Add(detailFacts);
     stack.Controls.Add(detailNote);
-    var scroll = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Surface };
+    var scroll = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Surface, Padding = new Padding(24, 4, 24, 16) };
     scroll.Controls.Add(stack);
     Theme.DarkScroll(scroll);
     detail.Controls.Add(scroll);
+    detail.Controls.Add(detailCover);
     detail.Controls.Add(edge);
-    var hideDetail = new FlatButton("", ButtonKind.Ghost, 28, 28) { Anchor = AnchorStyles.Top | AnchorStyles.Right, Margin = Padding.Empty };
-    hideDetail.Icon = () => Glyph.ChevronRight;
-    hideDetail.Click += (s, e) => SetDetailVisible(false);
-    new ToolTip().SetToolTip(hideDetail, L.T("Esconder o painel do jogo", "Hide the game panel"));
-    detail.Controls.Add(hideDetail);
-    hideDetail.Location = new Point(detail.ClientSize.Width - hideDetail.Width - 6, 6);
-    hideDetail.BringToFront();
-    detail.Resize += (s, e) => hideDetail.Location = new Point(detail.ClientSize.Width - hideDetail.Width - 6, 6);
+    detailCover.CornerTip = L.T("Esconder o painel do jogo", "Hide the game panel");
+    detailCover.CornerClick += (s, e) => SetDetailVisible(false);
 
     detailRail = new Panel { Dock = DockStyle.Right, Width = 30, BackColor = Theme.Surface, Visible = false, Cursor = Cursors.Hand };
     var railEdge = new Panel { Dock = DockStyle.Left, Width = 1, BackColor = Theme.Border };
@@ -666,18 +701,21 @@ sealed partial class MainForm : Form {
   // The cover takes what the text and buttons leave (no scrolling at the usual window sizes).
   void FitCover() {
     if (detailStack == null) return;
-    int others = detailStack.PreferredSize.Height - detailCover.Height;
-    int room = detail.ClientSize.Height - detail.Padding.Vertical - others - K(4);
-    int widest = (int)((detail.ClientSize.Width - detail.Padding.Horizontal) * 1.38f);
-    int h = Math.Max(K(140), Math.Min(widest, room));
+    int others = detailStack.PreferredSize.Height + K(24);
+    int room = detail.ClientSize.Height - others;
+    int widest = (int)(detail.ClientSize.Width * 0.5f * 1.38f) + K(52);
+    int h = Math.Max(K(150), Math.Min(widest, room));
     if (h != detailCover.Height) detailCover.Height = h;
   }
 
-  void Fact(string label, string value) {
+  readonly ToolTip factTip = new ToolTip();
+
+  void Fact(string label, string value, string full = null) {
     if (string.IsNullOrEmpty(value)) return;
-    detailFacts.Controls.Add(Words(label.ToUpperInvariant(), Theme.Semi(8f), Theme.Text3, new Padding(0, 10, 0, 2)));
-    var v = Words(value, Theme.UI(9.25f), Theme.Text2, Padding.Empty);
-    v.MaximumSize = new Size(Math.Max(100, detail.ClientSize.Width - detail.Padding.Horizontal - 20), 0);
+    detailFacts.Controls.Add(Words(label.ToUpperInvariant(), Theme.Semi(7.75f), Theme.Text3, new Padding(0, 12, 0, 3)));
+    var v = new Label { Text = value, Font = Theme.UI(9.5f), ForeColor = Theme.Text2, AutoSize = false, AutoEllipsis = true, Margin = Padding.Empty,
+                        Width = Math.Max(100, detail.ClientSize.Width - K(48) - 4), Height = K(20), Anchor = AnchorStyles.Left | AnchorStyles.Right };
+    if (full != null || value.Length > 34) factTip.SetToolTip(v, full ?? value);
     detailFacts.Controls.Add(v);
   }
 
@@ -702,12 +740,13 @@ sealed partial class MainForm : Form {
                     SetupRunning && current ? Theme.Blue : e.StateColor);
     detailPrimary.Visible = true;
     detailSettings.Parent.Visible = true;
-    detailPrimary.Text = PrimaryText(e);
-    detailPrimary.Kind = e.State == EntryState.Ready ? ButtonKind.Primary : ButtonKind.Blue;
-    detailPrimary.Enabled = !Busy;
+    bool stoppable = Busy && current;
+    detailPrimary.Text = stoppable ? (SetupRunning ? L.T("PARAR A INSTALAÇÃO", "STOP THE SETUP") : L.T("FECHAR O JOGO", "CLOSE THE GAME")) : PrimaryText(e);
+    detailPrimary.Kind = stoppable ? ButtonKind.Danger : e.State == EntryState.Ready ? ButtonKind.Primary : ButtonKind.Blue;
+    detailPrimary.Enabled = !Busy || stoppable;
     detailPrimary.Invalidate();
     detailSettings.Enabled = current && !e.NoProfile;
-    if (e.Disc != null) Fact(L.T("Disco", "Disc"), Path.GetFileName(e.Disc) + Environment.NewLine + Path.GetDirectoryName(e.Disc));
+    if (e.Disc != null) Fact(L.T("Disco", "Disc"), FileOf(e.Disc), e.Disc);
     if (e.Dir != null) Fact(L.T("Pasta do jogo", "Game folder"), e.Recomp != null && e.Dir.StartsWith(e.Recomp.Root, StringComparison.OrdinalIgnoreCase)
                                                                      ? e.Recomp.Name + e.Dir.Substring(e.Recomp.Root.Length) : e.Dir);
     if (Lib && e.Console != null) Fact(L.T("Recompilador", "Recompiler"), e.Recomp?.Name ?? e.Known?.Name ?? L.T("nenhum para este console", "none for this console"));
@@ -797,11 +836,11 @@ sealed partial class MainForm : Form {
   void Step(string text) => (job ?? logs.General).SetStep(text);
 
   Control BuildStatusBar() {
-    var bar = new TableLayoutPanel { Dock = DockStyle.Bottom, Height = 30, ColumnCount = 2, BackColor = Theme.Surface, Padding = new Padding(16, 0, 16, 0) };
+    var bar = new TableLayoutPanel { Dock = DockStyle.Bottom, Height = 28, ColumnCount = 2, BackColor = Theme.Bg, Padding = new Padding(20, 0, 16, 0) };
     bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
     bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-    statusLeft = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, ForeColor = Theme.Text2, Font = Theme.UI(9f), AutoEllipsis = true };
-    statusRight = new Label { AutoSize = true, Anchor = AnchorStyles.Right, ForeColor = Theme.Text3, Font = Theme.UI(9f), Margin = new Padding(12, 0, 0, 0) };
+    statusLeft = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, ForeColor = Theme.Text3, Font = Theme.UI(8.75f), AutoEllipsis = true };
+    statusRight = new Label { AutoSize = true, Anchor = AnchorStyles.Right, ForeColor = Theme.Text3, Font = Theme.UI(8.75f), Margin = new Padding(12, 0, 0, 0) };
     bar.Controls.Add(statusLeft, 0, 0);
     bar.Controls.Add(statusRight, 1, 0);
     bar.Paint += (s, e) => { using (var p = new Pen(Theme.Border)) e.Graphics.DrawLine(p, 0, 0, bar.Width, 0); };
@@ -809,14 +848,15 @@ sealed partial class MainForm : Form {
   }
 
   void UpdateCounts() {
-    if (!Lib) { statusRight.Text = Updater.Describe(); return; }
-    int games = library.Entries.Count, ready = library.Entries.Count(x => x.State == EntryState.Ready);
+    if (!Lib) { statusRight.Text = ""; return; }
     int folders = GameFolders.Load().Count;
-    string text = L.T($"{games} jogos  ·  {ready} prontos  ·  {found.Count} discos em {folders} pasta{(folders == 1 ? "" : "s")}",
-                      $"{games} games  ·  {ready} ready  ·  {found.Count} discs in {folders} folder{(folders == 1 ? "" : "s")}");
+    string text = L.T($"{found.Count} discos em {folders} pasta{(folders == 1 ? "" : "s")}", $"{found.Count} discs in {folders} folder{(folders == 1 ? "" : "s")}");
     if (scanning) text = L.T("Procurando jogos...  ·  ", "Scanning...  ·  ") + text;
-    statusRight.Text = text + "  ·  " + Updater.Describe();
+    statusRight.Text = text;
+    UpdateHeader();
   }
+
+  static string FileOf(string path) => string.IsNullOrEmpty(path) ? "" : Path.GetFileName(path.TrimEnd('\\', '/'));
 
   // ------------------------------------------------------------------ the library
 
@@ -838,18 +878,19 @@ sealed partial class MainForm : Form {
     library.SetEntries(entries, startKey ?? Current?.Key ?? (Prefs.Text("last_game", "") is var lg && lg.Length > 0 ? lg : null) ?? "kit");
     if (startKey != null && entries.Any(x => x.Key == startKey)) startKey = null;
     if (Lib) {
-      var list = new List<ConsoleTabs.Tab> { new ConsoleTabs.Tab { Id = null, Text = L.T("Todos", "All"), Count = entries.Count } };
+      var list = new List<SideNav.Tab> { new SideNav.Tab { Id = null, Text = L.T("Todos os jogos", "All games"), Count = entries.Count } };
       foreach (string c in Consoles.Order) {
         int n = entries.Count(x => x.Console == c);
-        if (n > 0) list.Add(new ConsoleTabs.Tab { Id = c, Text = Consoles.Short(c), Count = n });
+        if (n > 0) list.Add(new SideNav.Tab { Id = c, Text = Consoles.Short(c), Count = n });
       }
-      string want = tabs.Selected ?? Prefs.Text("console_tab", "");
-      tabs.Set(list, want.Length > 0 ? want : null);
-      library.Console = tabs.Selected;
+      string want = nav.Selected ?? Prefs.Text("console_tab", "");
+      nav.Set(list, want.Length > 0 ? want : null);
+      library.Console = nav.Selected;
     }
     LoadCovers();
     UpdateCounts();
     UpdateEmpty();
+    UpdateHeader();
   }
 
   void LoadCovers() {
@@ -918,6 +959,7 @@ sealed partial class MainForm : Form {
   // Enter / double-click / the panel's big button: whatever brings the game closer to playing.
   void PrimaryAction() {
     var e = Current;
+    if (e != null && Busy && IsCurrent(e)) { StopRunning(); return; }
     if (e == null || Busy) return;
     if (e.NeedsRecomp) { if (e.Known != null) DownloadRecomp(e.Known); return; }
     if (e.Unsupported) { Dialog.Info(this, e.Name, DetailNote(e)); return; }
@@ -969,7 +1011,7 @@ sealed partial class MainForm : Form {
     var folders = GameFolders.Load();
     if (folders.Count == 0) { found = new List<FoundDisc>(); BuildEntries(); RefreshStatus(); return; }
     scanning = true;
-    tbRefresh.Enabled = false;
+    headRefresh.Enabled = false;
     UpdateCounts();
     var r = registry;
     List<FoundDisc> result;
@@ -995,7 +1037,7 @@ sealed partial class MainForm : Form {
     catch (Exception ex) { result = found; AppendLog("scan: " + ex.Message); }
     if (cancel != scanCancel) return;
     scanning = false;
-    tbRefresh.Enabled = true;
+    headRefresh.Enabled = true;
     found = result;
     BuildEntries();
     RefreshStatus();
@@ -1085,21 +1127,16 @@ sealed partial class MainForm : Form {
     bool current = IsCurrent(e);
     if (current && e.Installed != Installed) { e.Installed = Installed; library.Invalidate(); }
     library.Locked = busy;
-    tbPlay.Enabled = current && Installed && !busy;
-    tbStop.Enabled = busy;
-    tbInstall.Enabled = e != null && !busy && (current || e.NoProfile || e.NeedsRecomp);
-    tbInstall.Text = e != null && e.NeedsRecomp ? L.T("Baixar", "Get") : e != null && e.NoProfile ? L.T("Recompilar", "Recompile") : current && Installed ? L.T("Reparar", "Repair") : L.T("Instalar", "Install");
-    tbSettings.Enabled = current && !e.NoProfile;
-    tbDeps.Enabled = current && !e.NoProfile;
-    tbOpen.Enabled = !busy;
+    headOpen.Enabled = !busy;
+    UpdateNav();
     if (SetupRunning) statusLeft.Text = L.T("Instalando ", "Setting up ") + cfg.Game + L.T("... acompanhe no log. Pode demorar; deixe esta janela aberta.", "... follow it in the log. It takes a while; keep this window open.");
     else if (busy) statusLeft.Text = L.T("Em jogo: ", "Playing: ") + cfg.Game + L.T(". O launcher volta quando o jogo fechar.", ". The launcher comes back when the game closes.");
     else if (e == null) statusLeft.Text = "";
-    else if (e.NeedsRecomp || e.Unsupported) statusLeft.Text = e.Disc ?? "";
-    else if (e.NoProfile) statusLeft.Text = L.T("Disco sem perfil: ", "Disc without a profile: ") + e.Disc;
-    else if (current && Installed) statusLeft.Text = L.T("Pronto para jogar  ·  ", "Ready to play  ·  ") + root;
+    else if (e.NeedsRecomp || e.Unsupported) statusLeft.Text = FileOf(e.Disc);
+    else if (e.NoProfile) statusLeft.Text = L.T("Disco sem perfil: ", "Disc without a profile: ") + FileOf(e.Disc);
+    else if (current && Installed) statusLeft.Text = L.T("Pronto para jogar", "Ready to play");
     else if (root == null) statusLeft.Text = L.T($"Não instalado. Precisa de cerca de {cfg.DiskGb} GB livres e {cfg.Minutes} minutos.", $"Not installed. About {cfg.DiskGb} GB free and {cfg.Minutes} minutes are needed.");
-    else if (e.Disc != null) statusLeft.Text = L.T("Disco encontrado: ", "Disc found: ") + e.Disc;
+    else if (e.Disc != null) statusLeft.Text = L.T("Disco encontrado: ", "Disc found: ") + FileOf(e.Disc);
     else statusLeft.Text = L.T("Sem disco. Escolha a ISO ou adicione a pasta dela.", "No disc. Choose the ISO or add its folder.");
     Text = Title() + (e != null ? "  ·  " + e.Name : "");
     RenderDetail();
@@ -1208,7 +1245,6 @@ sealed partial class MainForm : Form {
     if (confirm && !Dialog.Ask(this, cfg.Game, msg, L.T("Instalar", "Install"), L.T("Cancelar", "Cancel"))) return;
 
     StartJob("game:" + (Current?.Key ?? cfg.Game), cfg.Game, L.T("Preparando...", "Starting..."));
-    tbInstall.Enabled = false;
     try {
       if (root == null) {
         Step(L.T("Baixando o kit do port...", "Downloading the port kit..."));

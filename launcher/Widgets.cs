@@ -135,55 +135,6 @@ static class Glyphs {
   }
 }
 
-// A toolbar button: an icon over a short label, like an emulator's main toolbar.
-sealed class ToolButton : Control {
-  readonly Glyph glyph;
-  bool hover, down;
-  public Color? Tint;              // the icon's colour when enabled (Play: accent)
-  public bool Checked { get; set; }
-
-  public ToolButton(Glyph glyph, string text, int width = 74) {
-    SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-    this.glyph = glyph; Text = text;
-    Font = Theme.UI(8.75f);
-    Size = new Size(Math.Max(width, TextRenderer.MeasureText(text, Font).Width + 18), 58);
-    Margin = new Padding(1, 0, 1, 0);
-    Cursor = Cursors.Hand;
-  }
-
-  protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
-  protected override void OnMouseLeave(EventArgs e) { hover = down = false; Invalidate(); base.OnMouseLeave(e); }
-  protected override void OnMouseDown(MouseEventArgs e) { down = true; Invalidate(); base.OnMouseDown(e); }
-  protected override void OnMouseUp(MouseEventArgs e) { down = false; Invalidate(); base.OnMouseUp(e); }
-  protected override void OnEnabledChanged(EventArgs e) { Cursor = Enabled ? Cursors.Hand : Cursors.Default; Invalidate(); base.OnEnabledChanged(e); }
-  protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
-
-  protected override void OnPaint(PaintEventArgs e) {
-    var g = e.Graphics;
-    g.Clear(Parent?.BackColor ?? Theme.Surface);
-    Theme.Smooth(g);
-    float k = DeviceDpi / 96f;
-    if (Enabled && (hover || Checked)) {
-      using (var path = Theme.Round(new RectangleF(2, 3 * k, Width - 4, Height - 6 * k), 8 * k))
-      using (var b = new SolidBrush(down ? Theme.Border : Checked ? Theme.Surface2 : Theme.Hover)) g.FillPath(b, path);
-    }
-    var color = !Enabled ? Theme.DisabledText : Tint ?? (hover ? Theme.Text : Theme.Text2);
-    float size = 22 * k;
-    Glyphs.Draw(g, glyph, new RectangleF((Width - size) / 2f, 8 * k, size, size), color);
-    TextRenderer.DrawText(g, Text, Font, new Rectangle(0, (int)(33 * k), Width, (int)(20 * k)), Enabled ? (hover ? Theme.Text : Theme.Text2) : Theme.DisabledText,
-                          TextFormatFlags.HorizontalCenter | TextFormatFlags.Top | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
-  }
-}
-
-// A thin vertical line between toolbar groups.
-sealed class ToolSeparator : Control {
-  public ToolSeparator() { SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, true); Size = new Size(17, 58); Margin = Padding.Empty; }
-  protected override void OnPaint(PaintEventArgs e) {
-    e.Graphics.Clear(Parent?.BackColor ?? Theme.Surface);
-    using (var p = new Pen(Theme.Border)) e.Graphics.DrawLine(p, Width / 2, Height * 0.22f, Width / 2, Height * 0.78f);
-  }
-}
-
 // Two icon buttons side by side: list or grid.
 sealed class ViewSwitch : Control {
   public bool Grid;
@@ -215,53 +166,6 @@ sealed class ViewSwitch : Control {
       float s = 18 * k;
       Glyphs.Draw(g, i == 0 ? Glyph.List : Glyph.Grid, new RectangleF(cell.X + (cell.Width - s) / 2, cell.Y + (cell.Height - s) / 2, s, s), on ? Theme.Accent : Theme.Text3);
     }
-  }
-}
-
-// The console tabs above the library: "All" and one tab per console that has games, each with its count.
-sealed class ConsoleTabs : Control {
-  public sealed class Tab { public string Id, Text; public int Count; }
-  public List<Tab> Tabs = new List<Tab>();
-  public string Selected;
-  int hover = -1;
-  readonly List<Rectangle> rects = new List<Rectangle>();
-  public event EventHandler Changed;
-
-  public ConsoleTabs() {
-    SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-    Height = 44; Dock = DockStyle.Top; Cursor = Cursors.Hand;
-  }
-  float K => DeviceDpi / 96f;
-  public void Set(List<Tab> tabs, string selected) { Tabs = tabs; Selected = tabs.Any(t => t.Id == selected) ? selected : null; Invalidate(); }
-  int HitTest(Point p) { for (int i = 0; i < rects.Count; ++i) if (rects[i].Contains(p)) return i; return -1; }
-  protected override void OnMouseMove(MouseEventArgs e) { int h = HitTest(e.Location); if (h != hover) { hover = h; Invalidate(); } base.OnMouseMove(e); }
-  protected override void OnMouseLeave(EventArgs e) { hover = -1; Invalidate(); base.OnMouseLeave(e); }
-  protected override void OnMouseDown(MouseEventArgs e) {
-    int h = HitTest(e.Location);
-    if (h >= 0 && h < Tabs.Count && Tabs[h].Id != Selected) { Selected = Tabs[h].Id; Invalidate(); Changed?.Invoke(this, EventArgs.Empty); }
-    base.OnMouseDown(e);
-  }
-  protected override void OnPaint(PaintEventArgs e) {
-    var g = e.Graphics;
-    g.Clear(Theme.Bg);
-    Theme.Smooth(g);
-    rects.Clear();
-    var font = Theme.Semi(10f);
-    float x = 18 * K;
-    for (int i = 0; i < Tabs.Count; ++i) {
-      var t = Tabs[i];
-      string text = t.Text + "  " + t.Count;
-      var size = TextRenderer.MeasureText(g, text, font);
-      var r = new Rectangle((int)x, 0, size.Width + (int)(20 * K), Height);
-      rects.Add(r);
-      bool on = t.Id == Selected;
-      if (hover == i && !on) using (var path = Theme.Round(new RectangleF(r.X, 6 * K, r.Width, Height - 14 * K), 6 * K)) using (var b = new SolidBrush(Theme.Hover)) g.FillPath(b, path);
-      TextRenderer.DrawText(g, text, font, new Rectangle(r.X, 0, r.Width, Height - (int)(3 * K)), on ? Theme.Text : Theme.Text3,
-                            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-      if (on) using (var b = new SolidBrush(Theme.Accent)) g.FillRectangle(b, r.X + 8 * K, Height - 3 * K, r.Width - 16 * K, 3 * K);
-      x += r.Width + 4 * K;
-    }
-    using (var p = new Pen(Theme.Border)) g.DrawLine(p, 0, Height - 1, Width, Height - 1);
   }
 }
 
@@ -771,20 +675,80 @@ sealed class GameLibrary : Control {
 // The selected game, large, at the right of the library: cover, name, state and what to do next.
 sealed class CoverView : Control {
   public GameEntry Entry;
+  // Hero: the cover over a blurred, dimmed copy of itself that fills the whole width (the game panel's top).
+  public bool Hero;
+  public event EventHandler CornerClick;   // hero: the round button at the top right (hides the game panel)
+  public string CornerTip = "";
+  Bitmap blurOf, blurred;
+  bool cornerHover;
+  readonly ToolTip tip = new ToolTip();
+
+  RectangleF Corner { get { float k = DeviceDpi / 96f, d = 28 * k; return new RectangleF(Width - d - 10 * k, 10 * k, d, d); } }
+
+  protected override void OnMouseMove(MouseEventArgs e) {
+    bool h = Hero && Corner.Contains(e.Location);
+    if (h != cornerHover) { cornerHover = h; Cursor = h ? Cursors.Hand : Cursors.Default; tip.SetToolTip(this, h ? CornerTip : ""); Invalidate(); }
+    base.OnMouseMove(e);
+  }
+  protected override void OnMouseLeave(EventArgs e) { if (cornerHover) { cornerHover = false; Invalidate(); } base.OnMouseLeave(e); }
+  protected override void OnMouseUp(MouseEventArgs e) {
+    if (Hero && e.Button == MouseButtons.Left && Corner.Contains(e.Location)) CornerClick?.Invoke(this, EventArgs.Empty);
+    base.OnMouseUp(e);
+  }
+
   public CoverView() { SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true); }
+
+  // A soft blur: the picture shrunk to a few pixels, then stretched back with smooth filtering.
+  Bitmap Blurred(Bitmap cover) {
+    if (cover == blurOf && blurred != null) return blurred;
+    blurred?.Dispose();
+    blurOf = cover;
+    var small = new Bitmap(12, 16);
+    using (var g = Graphics.FromImage(small)) { g.InterpolationMode = InterpolationMode.HighQualityBilinear; g.DrawImage(cover, 0, 0, 12, 16); }
+    blurred = small;
+    return blurred;
+  }
+
   protected override void OnPaint(PaintEventArgs e) {
     var g = e.Graphics;
     g.Clear(Parent?.BackColor ?? Theme.Surface);
     Theme.Smooth(g);
-    if (Entry == null) return;
     float k = DeviceDpi / 96f;
-    float w = Math.Min(Width, Height / 1.38f), h = w * 1.38f;
-    var r = new RectangleF((Width - w) / 2, 0, w, h - 6 * k);
-    for (int i = 4; i >= 1; --i)
+    if (Entry == null) { DrawCorner(g); return; }
+    float top = 0, bottomRoom = 6 * k;
+    if (Hero) {
+      top = 30 * k; bottomRoom = 22 * k;
+      var area = new RectangleF(0, 0, Width, Height);
+      if (Entry.Cover != null) {
+        g.InterpolationMode = InterpolationMode.HighQualityBilinear;
+        g.PixelOffsetMode = PixelOffsetMode.Half;
+        g.DrawImage(Blurred(Entry.Cover), new RectangleF(-Width * 0.1f, -Height * 0.1f, Width * 1.2f, Height * 1.2f));
+      } else {
+        GameLibrary.DrawCover(g, Entry, new RectangleF(-20, -20, Width + 40, Height + 40), 0, false);
+      }
+      // Dim it, then fade it into the panel's colour at the bottom.
+      using (var b = new SolidBrush(Color.FromArgb(Theme.Dark ? 110 : 40, 0, 0, 0))) g.FillRectangle(b, area);
+      var fade = new RectangleF(0, Height * 0.55f, Width, Height * 0.45f + 1);
+      using (var b = new LinearGradientBrush(fade, Color.FromArgb(0, Theme.Surface), Theme.Surface, 90f)) g.FillRectangle(b, fade);
+    }
+    float maxH = Height - top - bottomRoom;
+    float w = Math.Min(Hero ? Width * 0.5f : Width, maxH / 1.38f), h = w * 1.38f;
+    var r = new RectangleF((Width - w) / 2, top, w, h);
+    for (int i = 6; i >= 1; --i)
       using (var path = Theme.Round(new RectangleF(r.X - i, r.Y + i * 2f, r.Width + i * 2, r.Height), 12 * k))
-      using (var b = new SolidBrush(Color.FromArgb(Theme.Dark ? 24 : 10, 0, 0, 0))) g.FillPath(b, path);
+      using (var b = new SolidBrush(Color.FromArgb(Theme.Dark || Hero ? 26 : 10, 0, 0, 0))) g.FillPath(b, path);
     GameLibrary.DrawCover(g, Entry, r, 12 * k, true);
+    DrawCorner(g);
   }
+
+  void DrawCorner(Graphics g) {
+    if (!Hero || CornerClick == null) return;
+    var c = Corner;
+    using (var b = new SolidBrush(Color.FromArgb(cornerHover ? 150 : 90, 0, 0, 0))) g.FillEllipse(b, c);
+    Glyphs.Draw(g, Glyph.ChevronRight, new RectangleF(c.X + c.Width * 0.2f, c.Y + c.Height * 0.2f, c.Width * 0.6f, c.Height * 0.6f), Color.White, 2f);
+  }
+
+  protected override void Dispose(bool disposing) { if (disposing) blurred?.Dispose(); base.Dispose(disposing); }
 }
 
 // Every folder question of the launcher: Explorer's own window in folder mode (the Vista+ file dialog), where a path
