@@ -10,7 +10,7 @@ using System.Windows.Forms;
 
 namespace PortLauncher {
 
-enum Glyph { Disc, FolderAdd, Refresh, Play, Stop, Install, Gear, Box, List, Grid, Log, Update, Search, Folder, Image, Close, ChevronDown, ChevronUp, Gamepad }
+enum Glyph { Disc, FolderAdd, Refresh, Play, Stop, Install, Gear, Box, List, Grid, Log, Update, Search, Folder, Image, Close, ChevronDown, ChevronUp, Gamepad, ChevronLeft, ChevronRight, Expand, Shrink }
 
 static class Glyphs {
   // A line icon in a square box (24 units drawn into r).
@@ -107,6 +107,22 @@ static class Glyphs {
           break;
         case Glyph.ChevronUp:
           g.DrawLines(p, new[] { new PointF(7, 14), new PointF(12, 9), new PointF(17, 14) });
+          break;
+        case Glyph.ChevronLeft:
+          g.DrawLines(p, new[] { new PointF(14, 7), new PointF(9, 12), new PointF(14, 17) });
+          break;
+        case Glyph.ChevronRight:
+          g.DrawLines(p, new[] { new PointF(10, 7), new PointF(15, 12), new PointF(10, 17) });
+          break;
+        case Glyph.Expand:   // two corners pointing out: make it take the whole window
+          g.DrawLines(p, new[] { new PointF(4.5f, 10), new PointF(4.5f, 4.5f), new PointF(10, 4.5f) });
+          g.DrawLines(p, new[] { new PointF(14, 19.5f), new PointF(19.5f, 19.5f), new PointF(19.5f, 14) });
+          g.DrawLine(p, 4.5f, 4.5f, 10, 10); g.DrawLine(p, 19.5f, 19.5f, 14, 14);
+          break;
+        case Glyph.Shrink:   // two corners pointing in: back to its size
+          g.DrawLines(p, new[] { new PointF(4.5f, 10), new PointF(10, 10), new PointF(10, 4.5f) });
+          g.DrawLines(p, new[] { new PointF(14, 19.5f), new PointF(14, 14), new PointF(19.5f, 14) });
+          g.DrawLine(p, 4, 4, 10, 10); g.DrawLine(p, 20, 20, 14, 14);
           break;
         case Glyph.Gamepad:   // a controller: the body, the direction cross at the left, two buttons at the right
           using (var path = Theme.Round(new RectangleF(2.5f, 7, 19, 11), 5.5f)) g.DrawPath(p, path);

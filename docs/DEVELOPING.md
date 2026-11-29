@@ -31,6 +31,16 @@ game in a panel at the right, the setup log at the bottom and a status bar.
   desktop's file window (`Pickers` in `launcher-avalonia/Windows.cs`).
 - **Workers** (Settings > Recompilation workers), see below.
 
+- **Log** (`launcher/LogTabs.cs`): one tab per job (installing a game, a dependency, patches, downloading or updating
+  a recompiler, updating the launcher) and *General* for the rest. A recompiler's download or update runs beside an
+  install, each in its own tab; the header shows the selected tab's step and progress and its **Stop** stops that job.
+  The drawer is resized by its top edge (the height is saved as `log_height`) and fills the window with the expand
+  button, F11 or a double click on its header.
+- **Recompilers window**: modeless. It checks what each installed recompiler's channel offers (`Updater.News`); one
+  with a newer commit gets **Update**, which turns into **Stop** while it runs (git is killed or the download ends; an
+  extraction already started finishes). A game of a recompiler being updated waits for the update.
+- **Game panel**: the arrow at its top right hides it, the thin bar left in its place brings it back (also View > Game panel).
+
 PC settings and dependencies open in their own windows; the log is also in `games/<game>/setup-log.txt`.
 
 ### Recompilation workers

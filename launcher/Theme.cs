@@ -93,6 +93,7 @@ enum ButtonKind { Primary, Blue, Secondary, Danger, Ghost }
 
 sealed class FlatButton : Button {
   public ButtonKind Kind;
+  public Func<Glyph> Icon;   // an icon-only button (OnPaint draws it; the Paint event is not raised)
   bool hover, down;
 
   public FlatButton(string text, ButtonKind kind, int width, int height) {
@@ -130,6 +131,10 @@ sealed class FlatButton : Button {
       if (Focused && ShowFocusCues && Enabled) using (var p = new Pen(Theme.Text, 1.5f)) g.DrawPath(p, path);
     }
     Theme.DrawCentered(g, Text, Font, text, ClientRectangle);
+    if (Icon != null) {
+      float side = Math.Min(Width, Height) * 0.6f;
+      Glyphs.Draw(g, Icon(), new RectangleF((Width - side) / 2, (Height - side) / 2, side, side), text);
+    }
   }
 }
 

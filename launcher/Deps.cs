@@ -142,11 +142,9 @@ sealed partial class MainForm {
   }
 
   void InstallDep(Dep d) {
-    if (Busy || root == null) return;
+    if (Busy || root == null || Lib && WaitForRecomp(recomp)) return;
     if (d.Only == null) { Install(Current?.Disc); return; }
-    ShowLog();
-    log.Clear();
-    progress.Value = 0;
+    StartJob("dep:" + d.Only, d.Name + "  ·  " + cfg.Game, L.T("Preparando...", "Starting..."));
     RunSetup(d.Only);
   }
 }

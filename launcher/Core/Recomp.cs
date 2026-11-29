@@ -401,7 +401,7 @@ sealed class Recomp {
   }
 
   // The newest source of a recompiler (its branch as a ZIP from GitHub: code only, nothing from any game).
-  public static string Download(string repo, string branch, string target, Action<string> log) {
+  public static string Download(string repo, string branch, string target, Action<string> log, System.Threading.CancellationToken cancel = default) {
     target = Path.GetFullPath(target);
     if (Directory.Exists(target) && Directory.EnumerateFileSystemEntries(target).Any() && !File.Exists(Path.Combine(target, "launcher.json")))
       throw new IOException(L.T("A pasta escolhida não está vazia: ", "The chosen folder is not empty: ") + target);
@@ -410,12 +410,9 @@ sealed class Recomp {
     string url = sha != null ? $"https://codeload.github.com/{repo}/zip/{sha}" : $"https://codeload.github.com/{repo}/zip/refs/heads/{branch}";
     string zip = Path.Combine(Path.GetTempPath(), repo.Replace('/', '-') + "-" + branch + ".zip");
     log(L.T("Baixando ", "Downloading ") + url);
-    using (var web = new WebClient()) {
-      web.Headers[HttpRequestHeader.UserAgent] = "port-launcher";
-      web.DownloadFile(url, zip);
-    }
+    Updater.DownloadFile(url, zip, cancel);
     log(L.T("Extraindo para ", "Extracting to ") + target);
-    KitDownload.Unzip(zip, target);
+    KitDownload.Unzip(zip, target, cancel);
     File.Delete(zip);
     if (sha != null) Updater.SaveLocalHead(target, sha);
     log("OK");

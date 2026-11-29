@@ -17,7 +17,7 @@ namespace PortLauncher {
 sealed partial class MainForm {
   void ShowPatches(PatchKind kind) {
     var e = Current;
-    if (!Lib || e == null || e.Game == null || e.Recomp == null || Busy) return;
+    if (!Lib || e == null || e.Game == null || e.Recomp == null || Busy || WaitForRecomp(e.Recomp)) return;
     var game = PatchGameOf(e);
     using (var d = new PatchesDialog(kind, game, e.Game.Dir, e.Recomp.Name)) {
       d.ShowDialog(this);
@@ -31,15 +31,14 @@ sealed partial class MainForm {
   void RunHotpatch(GameEntry e) {
     var psi = PatchChoices.Hotpatch(e);
     if (psi == null) { AppendLog("hotpatch: " + Path.Combine(e.Recomp.Root, "tools", "ps2port", "ps2port.py") + " missing"); return; }
-    SetLogVisible(true);
-    stepLabel.Text = L.T("Aplicando patches e cheats (só as funções alteradas são recompiladas)...", "Applying patches and cheats (only the changed functions are recompiled)...");
+    StartJob("patches:" + e.Key, L.T("Patches  ·  ", "Patches  ·  ") + e.Name, L.T("Aplicando patches e cheats (só as funções alteradas são recompiladas)...", "Applying patches and cheats (only the changed functions are recompiled)..."));
     var p = new Process { StartInfo = psi, EnableRaisingEvents = true };
     p.OutputDataReceived += (s, a) => AppendLog(a.Data);
     p.ErrorDataReceived += (s, a) => AppendLog(a.Data);
     p.Exited += (s, a) => BeginInvoke(new Action(() => {
       running = null;
-      stepLabel.Text = p.ExitCode == 0 ? L.T("Patches e cheats prontos: valem na próxima vez que o jogo abrir.", "Patches and cheats ready: they apply the next time the game starts.")
-                                       : L.T("Os patches não foram aplicados. Veja o log.", "The patches were not applied. See the log.");
+      EndJob(p.ExitCode == 0, p.ExitCode == 0 ? L.T("Patches e cheats prontos: valem na próxima vez que o jogo abrir.", "Patches and cheats ready: they apply the next time the game starts.")
+                                       : L.T("Os patches não foram aplicados. Veja o log.", "The patches were not applied. See the log."));
       RefreshStatus();
     }));
     running = p;

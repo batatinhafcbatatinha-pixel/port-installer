@@ -12,6 +12,7 @@ using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
+using System.Threading;
 
 namespace PortLauncher {
 
@@ -164,18 +165,30 @@ static class Updater {
     try { return File.Exists(VersionFile(r.Root)) ? File.ReadAllText(VersionFile(r.Root)).Trim() : null; } catch (Exception) { return null; }
   }
 
-  public static void UpdateRecomp(Recomp r, string sha, Action<string> log) {
+  // What the channel offers for one recompiler: null when its folder already holds that commit (or it has no repository).
+  public static RecompNews News(Recomp r, UpdateChannel channel) {
+    if (r?.Repo == null) return null;
+    string target = RecompTarget(r, channel, out string label), local = LocalHead(r);
+    if (target == null || local != null && string.Equals(local, target, StringComparison.OrdinalIgnoreCase)) return null;
+    return new RecompNews { Sha = target, Label = label, Local = local };
+  }
+
+  // Stopping (cancel) ends git or the download at once and the folder keeps what it had; a ZIP being extracted
+  // is extracted to the end.
+  public static void UpdateRecomp(Recomp r, string sha, Action<string> log, CancellationToken cancel = default) {
     if (IsGitClone(r)) {
-      if (Git(r.Root, "fetch --tags origin", log) == null) throw new IOException("git fetch");
-      if (Git(r.Root, "merge --ff-only " + sha, log) == null)
+      if (Git(r.Root, "fetch --tags origin", log, cancel) == null) throw new IOException("git fetch");
+      if (Git(r.Root, "merge --ff-only " + sha, log, cancel) == null)
         throw new IOException(L.T("git não conseguiu avançar (há mudanças locais na pasta?)", "git could not fast-forward (local changes in the folder?)"));
-      Git(r.Root, "submodule update --init --recursive", log);
+      Git(r.Root, "submodule update --init --recursive", log, cancel);
+      cancel.ThrowIfCancellationRequested();
       return;
     }
     string zip = Path.Combine(Path.GetTempPath(), r.Repo.Replace('/', '-') + "-" + sha.Substring(0, 7) + ".zip");
     string url = $"https://codeload.github.com/{r.Repo}/zip/{sha}";
     log(L.T("Baixando ", "Downloading ") + url);
-    using (var web = Web()) { web.Headers.Remove(HttpRequestHeader.Accept); web.DownloadFile(url, zip); }
+    DownloadFile(url, zip, cancel);
+    // Once extracting, it finishes (a half-extracted folder would mix two versions); it takes seconds.
     log(L.T("Extraindo para ", "Extracting to ") + r.Root);
     KitDownload.Unzip(zip, r.Root);
     File.Delete(zip);
@@ -183,24 +196,49 @@ static class Updater {
     log("OK");
   }
 
+  // A file from the web, stopped by cancel (the half-downloaded file is deleted).
+  public static void DownloadFile(string url, string file, CancellationToken cancel = default) {
+    cancel.ThrowIfCancellationRequested();
+    using (var web = Web()) {
+      web.Headers.Remove(HttpRequestHeader.Accept);
+      using (cancel.Register(web.CancelAsync)) {
+        try { web.DownloadFileTaskAsync(new Uri(url), file).GetAwaiter().GetResult(); }
+        catch (WebException ex) when (ex.Status == WebExceptionStatus.RequestCanceled || cancel.IsCancellationRequested) {
+          try { File.Delete(file); } catch (Exception) { }
+          throw new OperationCanceledException(cancel);
+        }
+      }
+    }
+  }
+
   // git in the folder; its output goes to the log. Returns the output, or null when git failed or is missing.
-  static string Git(string dir, string args, Action<string> log) {
+  static string Git(string dir, string args, Action<string> log, CancellationToken cancel = default) {
+    cancel.ThrowIfCancellationRequested();
     try {
       var psi = new ProcessStartInfo("git", "-C \"" + dir + "\" " + args) {
         UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
       };
       log?.Invoke("git " + args);
-      using (var p = Process.Start(psi)) {
+      using (var p = Process.Start(psi))
+      using (cancel.Register(() => { try { if (!p.HasExited) p.Kill(); } catch (Exception) { } })) {
         string err = null;
         p.ErrorDataReceived += (s, e) => { if (e.Data != null) { err += e.Data + "\n"; log?.Invoke(e.Data); } };
         p.BeginErrorReadLine();
         string output = p.StandardOutput.ReadToEnd();
         p.WaitForExit();
+        cancel.ThrowIfCancellationRequested();
         if (log != null) foreach (string line in output.Split('\n').Where(l => l.Trim().Length > 0)) log(line.TrimEnd());
         return p.ExitCode == 0 ? output : null;
       }
-    } catch (Exception ex) { log?.Invoke("git: " + ex.Message); return null; }
+    } catch (OperationCanceledException) { throw; }
+    catch (Exception ex) { log?.Invoke("git: " + ex.Message); return null; }
   }
+}
+
+// A newer commit of a recompiler's source than its folder holds (Updater.News).
+sealed class RecompNews {
+  public string Sha, Label, Local;
+  public string Display => Label + (Sha != null && Sha.Length >= 7 ? " " + Sha.Substring(0, 7) : "");
 }
 
 }

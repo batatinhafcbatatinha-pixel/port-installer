@@ -41,7 +41,7 @@ static class KitDownload {
   }
 
   // The ZIP holds one top folder (<repo>/...): its contents go straight into the target.
-  public static void Unzip(string zip, string target) {
+  public static void Unzip(string zip, string target, System.Threading.CancellationToken cancel = default) {
     Directory.CreateDirectory(target);
     string full = target.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
     using (var archive = ZipFile.OpenRead(zip)) {
@@ -49,6 +49,7 @@ static class KitDownload {
       string prefix = archive.Entries.Select(e => e.FullName.Split('/')[0]).Distinct().Count() == 1
           ? archive.Entries[0].FullName.Split('/')[0] + "/" : "";
       foreach (var entry in archive.Entries) {
+        cancel.ThrowIfCancellationRequested();
         string rel = entry.FullName.Substring(prefix.Length);
         if (rel.Length == 0) continue;
         string dest = Path.GetFullPath(Path.Combine(target, rel.Replace('/', Path.DirectorySeparatorChar)));

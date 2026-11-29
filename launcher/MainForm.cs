@@ -53,7 +53,12 @@ sealed partial class MainForm : Form {
   Label statusLeft, statusRight;
   Label stepLabel, settingsNote, saveState;
   FlatButton saveButton, defaultsButton, cancelButton;
-  TextBox log;
+  LogTabs logs;
+  LogTab job;                 // the tab of the job that makes the launcher busy (an install, a dependency, patches)
+  FlatButton logMaxButton;
+  bool logMax;
+  Panel detailRail;
+  ToolStripMenuItem detailMenuItem, logMenuItem;
   ProgressLine progress;
   Panel pageDeps, pageSettings;
   Form depsDialog;
@@ -119,6 +124,7 @@ sealed partial class MainForm : Form {
     Controls.Add(logSplitter);
     Controls.Add(logPanel);
     Controls.Add(detail);
+    Controls.Add(detailRail);
     Controls.Add(updateBar);
     Controls.Add(folderBar);
     Controls.Add(toolbar);
@@ -126,7 +132,7 @@ sealed partial class MainForm : Form {
     Controls.Add(status);
     MainMenuStrip = menu;
     logPanel.Visible = logSplitter.Visible = Prefs.Bool("show_log", false);
-    detail.Visible = Prefs.Bool("show_details", true);
+    SetDetailVisible(Prefs.Bool("show_details", true));
 
     FormClosing += OnClosing;
     KeyDown += OnKey;
@@ -161,9 +167,16 @@ sealed partial class MainForm : Form {
     shotFile = file;
     Shown += (o, e) => {
       Control target = this;
-      if (tab == 2) { SetLogVisible(true); AppendLog("== 2/5 " + L.T("Exemplo de etapa", "Example step")); }
+      if (tab == 2) {
+        SetLogVisible(true);
+        var t = logs.Open("example", L.T("Atualizar PS2Recomp", "Update PS2Recomp"));
+        t.Begin(L.T("Baixando...", "Downloading..."), () => { }, L.T("Parar", "Stop"));
+        t.Append("git fetch --tags origin");
+        StartJob("example2", cfg.Game ?? "Game", "");
+        AppendLog("== 2/5 " + L.T("Exemplo de etapa", "Example step"));
+      }
       if (tab == 4) library.Grid = false;
-      if (tab == 5) { var rd = new RecompsDialog(registry); rd.Show(this); target = rd; }
+      if (tab == 5) { ShowRecomps(); target = recompsDialog; }
       if (tab == 6 || tab == 7) {
         // After the folder scan (the game must be in the library): open the window, picture it 12 s later.
         var opener = new System.Windows.Forms.Timer { Interval = 6000 };
@@ -348,8 +361,9 @@ sealed partial class MainForm : Form {
         Item(L.T("Grade de capas", "Cover grid"), () => SetGrid(true), Keys.Control | Keys.D2),
         sizeMenu,
         Sep(),
-        Check(L.T("Painel do jogo", "Game panel"), Prefs.Bool("show_details", true), on => { detail.Visible = on; Prefs.Set("show_details", on); }),
-        Check(L.T("Log", "Log"), Prefs.Bool("show_log", false), on => SetLogVisible(on)),
+        (detailMenuItem = Check(L.T("Painel do jogo", "Game panel"), Prefs.Bool("show_details", true), on => SetDetailVisible(on))),
+        (logMenuItem = Check(L.T("Log", "Log"), Prefs.Bool("show_log", false), on => SetLogVisible(on))),
+        Item(L.T("Log em tela cheia", "Log full window"), () => { SetLogVisible(true); SetLogMax(!logMax); }, Keys.F11),
         Sep(),
         Check(L.T("Baixar capas da internet", "Download covers from the internet"), Prefs.Bool("online_covers", true), on => { Prefs.Set("online_covers", on); ReloadCovers(); }),
         Sep(),
@@ -418,7 +432,7 @@ sealed partial class MainForm : Form {
 
   void SetLanguage(string mode) {
     if (mode == L.Mode) return;
-    if (Busy) { Dialog.Info(this, Text, L.T("Espere terminar para trocar o idioma.", "Wait for it to finish before changing the language.")); return; }
+    if (AnyJob) { Dialog.Info(this, Text, L.T("Espere terminar para trocar o idioma.", "Wait for it to finish before changing the language.")); return; }
     L.Set(mode);
     NextGame = Current?.Key ?? game?.Id;
     Restart = true;
@@ -426,7 +440,7 @@ sealed partial class MainForm : Form {
   }
 
   void SetTheme(string mode) {
-    if (Busy) { Dialog.Info(this, Text, L.T("Espere terminar para trocar o tema.", "Wait for it to finish before changing the theme.")); return; }
+    if (AnyJob) { Dialog.Info(this, Text, L.T("Espere terminar para trocar o tema.", "Wait for it to finish before changing the theme.")); return; }
     Theme.Apply(mode);
     Theme.Save();
     NextGame = Current?.Key ?? game?.Id;
@@ -441,8 +455,35 @@ sealed partial class MainForm : Form {
   }
 
   void SetLogVisible(bool on) {
-    logPanel.Visible = logSplitter.Visible = on;
+    if (!on && logMax) SetLogMax(false);
+    logPanel.Visible = on;
+    logSplitter.Visible = on && !logMax;
     Prefs.Set("show_log", on);
+    if (logMenuItem != null && logMenuItem.Checked != on) logMenuItem.Checked = on;
+  }
+
+  // The log over the whole window (the library, its tabs and the game panel hidden), and back.
+  void SetLogMax(bool on) {
+    if (on == logMax) return;
+    logMax = on;
+    SuspendLayout();
+    library.Visible = !on;
+    tabs.Visible = !on && Lib;
+    logSplitter.Visible = !on && logPanel.Visible;
+    logPanel.Dock = on ? DockStyle.Fill : DockStyle.Bottom;
+    if (on) { detail.Visible = detailRail.Visible = false; } else SetDetailVisible(Prefs.Bool("show_details", true));
+    ResumeLayout();
+    logMaxButton.Invalidate();
+  }
+
+  // The game panel at the right, or a thin bar with an arrow that brings it back.
+  void SetDetailVisible(bool on) {
+    Prefs.Set("show_details", on);
+    if (detailMenuItem != null && detailMenuItem.Checked != on) detailMenuItem.Checked = on;
+    if (logMax) return;
+    detail.Visible = on;
+    detailRail.Visible = !on;
+    if (on) { FitCover(); RenderDetail(); }
   }
 
   // The actions on the selected game: the Game menu and the right-click menu.
@@ -599,6 +640,26 @@ sealed partial class MainForm : Form {
     Theme.DarkScroll(scroll);
     detail.Controls.Add(scroll);
     detail.Controls.Add(edge);
+    var hideDetail = new FlatButton("", ButtonKind.Ghost, 28, 28) { Anchor = AnchorStyles.Top | AnchorStyles.Right, Margin = Padding.Empty };
+    hideDetail.Icon = () => Glyph.ChevronRight;
+    hideDetail.Click += (s, e) => SetDetailVisible(false);
+    new ToolTip().SetToolTip(hideDetail, L.T("Esconder o painel do jogo", "Hide the game panel"));
+    detail.Controls.Add(hideDetail);
+    hideDetail.Location = new Point(detail.ClientSize.Width - hideDetail.Width - 6, 6);
+    hideDetail.BringToFront();
+    detail.Resize += (s, e) => hideDetail.Location = new Point(detail.ClientSize.Width - hideDetail.Width - 6, 6);
+
+    detailRail = new Panel { Dock = DockStyle.Right, Width = 30, BackColor = Theme.Surface, Visible = false, Cursor = Cursors.Hand };
+    var railEdge = new Panel { Dock = DockStyle.Left, Width = 1, BackColor = Theme.Border };
+    var showDetail = new FlatButton("", ButtonKind.Ghost, 26, 28) { Location = new Point(3, 6) };
+    showDetail.Icon = () => Glyph.ChevronLeft;
+    showDetail.Click += (s, e) => SetDetailVisible(true);
+    detailRail.Click += (s, e) => SetDetailVisible(true);
+    var railTip = new ToolTip();
+    railTip.SetToolTip(showDetail, L.T("Mostrar o painel do jogo", "Show the game panel"));
+    railTip.SetToolTip(detailRail, L.T("Mostrar o painel do jogo", "Show the game panel"));
+    detailRail.Controls.Add(showDetail);
+    detailRail.Controls.Add(railEdge);
     detail.Resize += (s, e) => FitCover();
   }
 
@@ -666,37 +727,74 @@ sealed partial class MainForm : Form {
   // ------------------------------------------------------------------ log drawer and status bar
 
   void BuildLogPanel() {
-    logPanel = new Panel { Dock = DockStyle.Bottom, Height = 230, BackColor = Theme.Surface };
-    logSplitter = new Splitter { Dock = DockStyle.Bottom, Height = 5, BackColor = Theme.Border, MinSize = 120, MinExtra = 240 };
-    var head = new TableLayoutPanel { Dock = DockStyle.Top, Height = 42, ColumnCount = 5, BackColor = Theme.Surface, Padding = new Padding(18, 6, 10, 4) };
+    logPanel = new Panel { Dock = DockStyle.Bottom, Height = Math.Max(160, Prefs.Int("log_height", 260)), BackColor = Theme.Surface };
+    logSplitter = new Splitter { Dock = DockStyle.Bottom, Height = 5, BackColor = Theme.Border, MinSize = 120, MinExtra = 160, Cursor = Cursors.HSplit };
+    logSplitter.SplitterMoved += (s, e) => { if (!logMax) Prefs.Set("log_height", logPanel.Height); };
+    var head = new TableLayoutPanel { Dock = DockStyle.Top, Height = 42, ColumnCount = 6, BackColor = Theme.Surface, Padding = new Padding(18, 6, 10, 4) };
     head.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
     head.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
     head.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 220));
     head.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
     head.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+    head.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
     var title = new Label { Text = "LOG", Font = Theme.Semi(9f), ForeColor = Theme.Accent, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, 16, 0) };
     stepLabel = new Label { Text = L.T("Nada em andamento.", "Nothing running."), Font = Theme.Semi(9.5f), ForeColor = Theme.Text2, AutoSize = false, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true };
     progress = new ProgressLine { Anchor = AnchorStyles.Left | AnchorStyles.Right, Height = 6, Maximum = 5, Margin = new Padding(8, 0, 14, 0) };
-    cancelButton = new FlatButton(L.T("Parar", "Stop"), ButtonKind.Danger, 96, 30) { Margin = new Padding(0, 0, 8, 0), Anchor = AnchorStyles.Right, Font = Theme.Semi(9.5f) };
-    cancelButton.Click += (s, e) => StopRunning();
+    // Stops the job of the tab in view (each tab knows how to stop its own job).
+    cancelButton = new FlatButton(L.T("Parar", "Stop"), ButtonKind.Danger, 96, 30) { Margin = new Padding(0, 0, 8, 0), Anchor = AnchorStyles.Right, Font = Theme.Semi(9.5f), Enabled = false };
+    cancelButton.Click += (s, e) => logs.Selected?.Stop?.Invoke();
+    var tip = new ToolTip();
+    logMaxButton = new FlatButton("", ButtonKind.Ghost, 30, 30) { Margin = new Padding(0, 0, 2, 0), Anchor = AnchorStyles.Right };
+    logMaxButton.Icon = () => logMax ? Glyph.Shrink : Glyph.Expand;
+    logMaxButton.Click += (s, e) => SetLogMax(!logMax);
+    tip.SetToolTip(logMaxButton, L.T("Log em tela cheia / voltar (F11)", "Log full window / back (F11)"));
     var hide = new FlatButton("", ButtonKind.Ghost, 30, 30) { Margin = Padding.Empty, Anchor = AnchorStyles.Right };
-    hide.Paint += (s, e) => Glyphs.Draw(e.Graphics, Glyph.ChevronDown, new RectangleF(5, 5, hide.Width - 10, hide.Height - 10), Theme.Text2);
+    hide.Icon = () => Glyph.ChevronDown;
     hide.Click += (s, e) => SetLogVisible(false);
+    tip.SetToolTip(hide, L.T("Esconder o log", "Hide the log"));
     head.Controls.Add(title, 0, 0);
     head.Controls.Add(stepLabel, 1, 0);
     head.Controls.Add(progress, 2, 0);
     head.Controls.Add(cancelButton, 3, 0);
-    head.Controls.Add(hide, 4, 0);
-    var body = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg, Padding = new Padding(18, 10, 6, 8) };
-    log = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, BorderStyle = BorderStyle.None,
-                        BackColor = Theme.Bg, ForeColor = Theme.Text2, Font = new Font("Consolas", 9.5f) };
-    Theme.DarkScroll(log);
-    body.Controls.Add(log);
+    head.Controls.Add(logMaxButton, 4, 0);
+    head.Controls.Add(hide, 5, 0);
+    head.DoubleClick += (s, e) => SetLogMax(!logMax);
+    logs = new LogTabs { Dock = DockStyle.Fill };
+    logs.Changed += (s, e) => ShowLogTab();
+    logs.StripDoubleClick += (s, e) => SetLogMax(!logMax);
     var top = new Panel { Dock = DockStyle.Top, Height = 1, BackColor = Theme.Border };
-    logPanel.Controls.Add(body);
+    logPanel.Controls.Add(logs);
     logPanel.Controls.Add(top);
     logPanel.Controls.Add(head);
+    ShowLogTab();
   }
+
+  // The header follows the tab in view: its step, its progress and its Stop button.
+  void ShowLogTab() {
+    var t = logs?.Selected;
+    if (t == null || stepLabel == null) return;
+    stepLabel.Text = t.Step.Length > 0 ? t.Step : t.Running ? L.T("Em andamento...", "Running...") : L.T("Nada em andamento.", "Nothing running.");
+    stepLabel.ForeColor = t.State == LogState.Failed ? Theme.Danger : Theme.Text2;
+    progress.Maximum = Math.Max(1, t.Maximum);
+    progress.Value = Math.Min(t.Value, progress.Maximum);
+    progress.Visible = t != logs.General;
+    cancelButton.Enabled = t.Running && t.Stop != null;
+    cancelButton.Text = t.StopText ?? L.T("Parar", "Stop");
+    cancelButton.Invalidate();
+  }
+
+  // A job that makes the launcher busy gets its own tab (made, or emptied when the same job runs again).
+  LogTab StartJob(string key, string title, string step) {
+    SetLogVisible(true);
+    job = logs.Open(key, title);
+    job.Begin(step, StopRunning, L.T("Parar", "Stop"));
+    return job;
+  }
+
+  void EndJob(bool ok, string step) => job?.End(ok, step);
+
+  // The step text of the job in progress.
+  void Step(string text) => (job ?? logs.General).SetStep(text);
 
   Control BuildStatusBar() {
     var bar = new TableLayoutPanel { Dock = DockStyle.Bottom, Height = 30, ColumnCount = 2, BackColor = Theme.Surface, Padding = new Padding(16, 0, 16, 0) };
@@ -969,7 +1067,7 @@ sealed partial class MainForm : Form {
 
   void AddGenericPort(string path, string boot) {
     if (Current != null && Current.Recomp != null && Current.Disc == path) recomp = Current.Recomp;
-    if (Busy || recomp == null || path == null) return;
+    if (Busy || recomp == null || path == null || WaitForRecomp(recomp)) return;
     if (boot == null) recomp.Detect(path, out boot);
     if (boot == null) { Dialog.Info(this, Text, L.T("Não foi possível ler este disco.", "This disc could not be read.")); return; }
     // No question here: the button already says what it does, and the recompilation starts at once.
@@ -993,10 +1091,7 @@ sealed partial class MainForm : Form {
     tbInstall.Text = e != null && e.NeedsRecomp ? L.T("Baixar", "Get") : e != null && e.NoProfile ? L.T("Recompilar", "Recompile") : current && Installed ? L.T("Reparar", "Repair") : L.T("Instalar", "Install");
     tbSettings.Enabled = current && !e.NoProfile;
     tbDeps.Enabled = current && !e.NoProfile;
-    if (tbRecomps != null) tbRecomps.Enabled = !busy;
     tbOpen.Enabled = !busy;
-    cancelButton.Enabled = busy;
-    cancelButton.Text = SetupRunning || !busy ? L.T("Parar", "Stop") : L.T("Fechar jogo", "Close game");
     if (SetupRunning) statusLeft.Text = L.T("Instalando ", "Setting up ") + cfg.Game + L.T("... acompanhe no log. Pode demorar; deixe esta janela aberta.", "... follow it in the log. It takes a while; keep this window open.");
     else if (busy) statusLeft.Text = L.T("Em jogo: ", "Playing: ") + cfg.Game + L.T(". O launcher volta quando o jogo fechar.", ". The launcher comes back when the game closes.");
     else if (e == null) statusLeft.Text = "";
@@ -1019,61 +1114,62 @@ sealed partial class MainForm : Form {
     if (!manual && !Prefs.Bool("update_check", true)) return;
     var channel = Updater.Channel;
     LauncherRelease rel = null;
-    string target = null, local = null, label = null, error = null;
-    bool recompNewer = false;
-    Recomp r = null;
-    var all = registry?.Installed.Values.ToList() ?? new List<Recomp>();
-    await Task.Run(() => {
-      try { rel = Updater.Latest(channel); } catch (Exception ex) { error = ex.Message; }
-      foreach (var x in all) {
-        if (x.Repo == null) continue;
-        try {
-          string t = Updater.RecompTarget(x, channel, out string lb), lo = Updater.LocalHead(x);
-          if (r == null) { r = x; target = t; label = lb; local = lo; }
-          if (t != null && (lo == null || !string.Equals(lo, t, StringComparison.OrdinalIgnoreCase))) { r = x; target = t; label = lb; local = lo; recompNewer = true; break; }
-        } catch (Exception ex) { error = error ?? ex.Message; }
-      }
-    });
+    string error = null;
+    await Task.Run(() => { try { rel = Updater.Latest(channel); } catch (Exception ex) { error = ex.Message; } });
+    string newsError = await CheckRecompNews();
     if (IsDisposed) return;
+    error = error ?? newsError;
+    // The first recompiler with news (the bar names one; the Recompilers window shows each).
+    string id = recompNews.Keys.FirstOrDefault(k => registry.Installed.ContainsKey(k) && !recompJobs.ContainsKey(k));
+    var r = id != null ? registry.Installed[id] : null;
+    var news = id != null ? recompNews[id] : null;
+    int more = recompNews.Count - (id != null ? 1 : 0);
     bool launcherNewer = Updater.CanReplaceSelf && Updater.IsNewer(rel, channel);
-    if (launcherNewer && !manual && Prefs.Bool("update_auto", true) && !Updater.IsLocalBuild && !Busy) { UpdateLauncher(rel); return; }
-    if (recompNewer && !manual && Prefs.Bool("update_recomp_auto", false) && !Busy) UpdateRecomp(r, target, label);
-    else if (launcherNewer || recompNewer) {
+    bool recompNewer = r != null;
+    if (launcherNewer && !manual && Prefs.Bool("update_auto", true) && !Updater.IsLocalBuild && !AnyJob) { UpdateLauncher(rel); return; }
+    if (recompNewer && !manual && Prefs.Bool("update_recomp_auto", false)) {
+      foreach (var k in recompNews.Keys.ToList()) if (registry.Installed.TryGetValue(k, out var x)) UpdateRecomp(x, recompNews[k]);
+    } else if (launcherNewer || recompNewer) {
       var actions = new List<KeyValuePair<string, Action>>();
       string msg;
       if (launcherNewer) {
         msg = L.T($"Nova versão do launcher: {rel.Display} (você tem {Updater.Describe()}).", $"New launcher version: {rel.Display} (you have {Updater.Describe()}).");
         actions.Add(new KeyValuePair<string, Action>(L.T("Atualizar launcher", "Update launcher"), () => UpdateLauncher(rel)));
         if (recompNewer) {
-          msg += L.T($"  O {r.Name} também tem novidades ({label}).", $"  {r.Name} has news too ({label}).");
-          actions.Add(new KeyValuePair<string, Action>(L.T("Atualizar ", "Update ") + r.Name, () => UpdateRecomp(r, target, label)));
+          msg += L.T($"  O {r.Name} também tem novidades ({news.Label}).", $"  {r.Name} has news too ({news.Label}).");
+          actions.Add(new KeyValuePair<string, Action>(L.T("Atualizar ", "Update ") + r.Name, () => UpdateRecomp(r, news)));
         }
       } else {
-        msg = L.T($"Há uma versão nova do {r.Name} ({label}{(target != null ? " " + target.Substring(0, 7) : "")}): perfis de jogos e correções.",
-                  $"A new version of {r.Name} is out ({label}{(target != null ? " " + target.Substring(0, 7) : "")}): game profiles and fixes.");
-        actions.Add(new KeyValuePair<string, Action>(L.T("Atualizar agora", "Update now"), () => UpdateRecomp(r, target, label)));
+        msg = L.T($"Há uma versão nova do {r.Name} ({news.Display}): perfis de jogos e correções.",
+                  $"A new version of {r.Name} is out ({news.Display}): game profiles and fixes.");
+        if (more > 0) msg += L.T($"  Mais {more} recompilador(es) também: veja em Recompiladores.", $"  {more} more recompiler(s) too: see Recompilers.");
+        actions.Add(new KeyValuePair<string, Action>(L.T("Atualizar agora", "Update now"), () => UpdateRecomp(r, news)));
+        if (more > 0 && Lib) actions.Add(new KeyValuePair<string, Action>(L.T("Recompiladores", "Recompilers"), ShowRecomps));
       }
       actions.Add(new KeyValuePair<string, Action>(L.T("Depois", "Later"), () => updateBar.Visible = false));
       updateBar.Show(Glyph.Update, Theme.Blue, msg, actions.ToArray());
     } else if (manual) {
+      var first = registry?.Installed.Values.FirstOrDefault(x => x.Repo != null);
+      string local = first != null ? Updater.LocalHead(first) : null;
       Dialog.Info(this, L.T("Atualizações", "Updates"), error != null
           ? L.T("Não foi possível procurar atualizações: ", "Could not check for updates: ") + error
           : L.T("Tudo atualizado.", "Everything is up to date.") + "\n\nLauncher: " + Updater.Describe() +
             (rel == null && channel == UpdateChannel.Nightly ? L.T(" (o canal nightly ainda não tem compilação)", " (the nightly channel has no build yet)") : "") +
-            (r != null && local != null ? "\n" + r.Name + ": " + local.Substring(0, Math.Min(7, local.Length)) : ""));
+            (first != null && local != null ? "\n" + first.Name + ": " + local.Substring(0, Math.Min(7, local.Length)) : ""));
     }
   }
 
   async void UpdateLauncher(LauncherRelease rel) {
-    if (Busy) return;
+    if (AnyJob) return;
     updateBar.Visible = false;
     SetLogVisible(true);
-    stepLabel.Text = L.T("Atualizando o launcher para ", "Updating the launcher to ") + rel.Display + "...";
+    var tab = logs.Open("launcher", L.T("Atualizar o launcher", "Update the launcher"));
+    tab.Begin(L.T("Atualizando o launcher para ", "Updating the launcher to ") + rel.Display + "...");
     try {
-      await Task.Run(() => Updater.ReplaceSelf(rel, AppendLog));
+      await Task.Run(() => Updater.ReplaceSelf(rel, tab.Append));
     } catch (Exception ex) {
-      AppendLog(ex.Message);
-      stepLabel.Text = L.T("A atualização do launcher falhou.", "The launcher update failed.");
+      tab.Append(ex.Message);
+      tab.End(false, L.T("A atualização do launcher falhou.", "The launcher update failed."));
       return;
     }
     if (dirty && root != null) SaveSettings();
@@ -1082,39 +1178,14 @@ sealed partial class MainForm : Form {
     Close();
   }
 
-  async void UpdateRecomp(Recomp target, string sha, string label) {
-    if (Busy || target == null || sha == null) return;
-    recomp = target;
-    updateBar.Visible = false;
-    SetLogVisible(true);
-    log.Clear();
-    stepLabel.Text = L.T("Atualizando ", "Updating ") + recomp.Name + " (" + label + ")...";
-    tbInstall.Enabled = tbOpen.Enabled = false;
-    var r = recomp;
-    try {
-      await Task.Run(() => { Updater.UpdateRecomp(r, sha, AppendLog); r.EnsureInstallerFiles(AppendLog); });
-      stepLabel.Text = r.Name + L.T(" atualizado.", " updated.");
-    } catch (Exception ex) {
-      AppendLog(ex.Message);
-      stepLabel.Text = L.T("A atualização parou. Veja o log.", "The update stopped. See the log.");
-    }
-    ReloadRecomp(game?.Id);
-  }
-
   // ------------------------------------------------------------------ install
 
   void ShowLog() => SetLogVisible(true);
 
+  // A line of the job in progress (any thread); without one, the General tab.
   void AppendLog(string line) {
     if (line == null) return;
-    if (InvokeRequired) { try { BeginInvoke(new Action<string>(AppendLog), line); } catch (Exception) { } return; }
-    log.AppendText(line + Environment.NewLine);
-    var m = Runner.StepLine.Match(line);
-    if (m.Success) {
-      progress.Maximum = int.Parse(m.Groups[2].Value);
-      progress.Value = int.Parse(m.Groups[1].Value) - 1;
-      stepLabel.Text = m.Groups[1].Value + "/" + m.Groups[2].Value + "   " + m.Groups[3].Value;
-    }
+    (job ?? logs.General).Append(line);
   }
 
   string DefaultInstallFolder() => Path.Combine(Texts.DefaultGamesFolder(), RepoName);
@@ -1123,6 +1194,7 @@ sealed partial class MainForm : Form {
   async void Install(string source = null, bool confirm = true) {
     if (Busy) return;
     if (Current != null && !IsCurrent(Current)) return;
+    if (Lib && WaitForRecomp(recomp)) return;
     pendingSource = source;
     string target = root;
     if (target == null) {
@@ -1135,19 +1207,17 @@ sealed partial class MainForm : Form {
     string msg = Texts.InstallPlan(cfg, root == null, source, target);
     if (confirm && !Dialog.Ask(this, cfg.Game, msg, L.T("Instalar", "Install"), L.T("Cancelar", "Cancel"))) return;
 
-    ShowLog();
-    log.Clear();
-    progress.Value = 0;
+    StartJob("game:" + (Current?.Key ?? cfg.Game), cfg.Game, L.T("Preparando...", "Starting..."));
     tbInstall.Enabled = false;
     try {
       if (root == null) {
-        stepLabel.Text = L.T("Baixando o kit do port...", "Downloading the port kit...");
+        Step(L.T("Baixando o kit do port...", "Downloading the port kit..."));
         root = await Task.Run(() => KitDownload.Fetch(cfg, target, AppendLog));
         if (Current != null) Current.Dir = root;
       }
     } catch (Exception ex) {
       AppendLog(ex.Message);
-      stepLabel.Text = L.T("O download do kit falhou.", "Downloading the kit failed.");
+      EndJob(false, L.T("O download do kit falhou.", "Downloading the kit failed."));
       RefreshStatus();
       return;
     }
@@ -1163,7 +1233,7 @@ sealed partial class MainForm : Form {
     if (source == null) {
       using (var d = new OpenFileDialog { Title = L.T("Escolha o disco do jogo: ", "Choose the game's disc: ") + cfg.Disc,
                                           Filter = L.T("Imagem de disco (*.iso)|*.iso|Todos os arquivos|*.*", "Disc image (*.iso)|*.iso|All files|*.*") }) {
-        if (d.ShowDialog(this) != DialogResult.OK) { stepLabel.Text = L.T("Nenhum disco escolhido.", "No disc chosen."); return false; }
+        if (d.ShowDialog(this) != DialogResult.OK) { EndJob(false, L.T("Nenhum disco escolhido.", "No disc chosen.")); return false; }
         source = d.FileName;
       }
     }
@@ -1171,7 +1241,8 @@ sealed partial class MainForm : Form {
     copying = new CancellationTokenSource();
     var token = copying.Token;
     RefreshStatus();
-    stepLabel.Text = L.T("Copiando os arquivos do jogo...", "Copying the game files...");
+    Step(L.T("Copiando os arquivos do jogo...", "Copying the game files..."));
+    var copyTab = job;
     AppendLog(L.T("== Arquivos do jogo (", "== Game files (") + source + ")");
     long shown = 0;
     try {
@@ -1179,7 +1250,7 @@ sealed partial class MainForm : Form {
         long now = Environment.TickCount;
         if (now - Interlocked.Read(ref shown) < 200 && done < total) return;
         Interlocked.Exchange(ref shown, now);
-        try { BeginInvoke(new Action(() => stepLabel.Text = L.T("Copiando e conferindo os arquivos do jogo: ", "Copying and checking the game files: ") + (100 * done / Math.Max(1, total)) + "%")); } catch (Exception) { }
+        copyTab?.SetStep(L.T("Copiando e conferindo os arquivos do jogo: ", "Copying and checking the game files: ") + (100 * done / Math.Max(1, total)) + "%");
       }, token));
       AppendLog(L.T("Arquivos do jogo copiados e conferidos.", "Game files copied and checked."));
       if (result.CanDeleteSource && Dialog.Ask(this, cfg.Game,
@@ -1191,8 +1262,8 @@ sealed partial class MainForm : Form {
       return true;
     } catch (Exception ex) {
       AppendLog(ex.Message);
-      stepLabel.Text = token.IsCancellationRequested ? L.T("Cópia cancelada. O disco não foi alterado.", "Copy cancelled. The disc was not changed.")
-                                                     : L.T("A cópia dos arquivos do jogo parou: ", "Copying the game files stopped: ") + ex.Message;
+      EndJob(false, token.IsCancellationRequested ? L.T("Cópia cancelada. O disco não foi alterado.", "Copy cancelled. The disc was not changed.")
+                                                  : L.T("A cópia dos arquivos do jogo parou: ", "Copying the game files stopped: ") + ex.Message);
       return false;
     } finally {
       copying.Dispose();
@@ -1214,7 +1285,7 @@ sealed partial class MainForm : Form {
     p.ErrorDataReceived += (s, e) => AppendLog(e.Data);
     p.Exited += (s, e) => BeginInvoke(new Action(() => SetupFinished(p.ExitCode, only)));
     running = p;
-    stepLabel.Text = L.T("Preparando...", "Starting...");
+    Step(L.T("Preparando...", "Starting..."));
     p.Start();
     p.BeginOutputReadLine();
     p.BeginErrorReadLine();
@@ -1224,17 +1295,16 @@ sealed partial class MainForm : Form {
   void SetupFinished(int code, string only) {
     running = null;
     if (only != null) {
-      stepLabel.Text = code == 0 ? L.T("Pronto.", "Done.") : L.T("Parou com erro. Veja o log (também em setup-log.txt).", "Stopped with an error. See the log (also in setup-log.txt).");
+      EndJob(code == 0, code == 0 ? L.T("Pronto.", "Done.") : L.T("Parou com erro. Veja o log (também em setup-log.txt).", "Stopped with an error. See the log (also in setup-log.txt)."));
       RefreshStatus();
       return;
     }
     if (code == 0 && Installed) {
-      progress.Value = progress.Maximum;
-      stepLabel.Text = L.T("Pronto! O jogo está instalado.", "Done! The game is installed.");
+      EndJob(true, L.T("Pronto! O jogo está instalado.", "Done! The game is installed."));
       if (Prefs.Bool("shortcut", true)) CreateShortcut();
     } else {
-      stepLabel.Text = L.T("A instalação parou. Veja o log (também em setup-log.txt) e tente de novo: as etapas prontas são puladas.",
-                           "Setup stopped. See the log (also in setup-log.txt) and try again: finished steps are skipped.");
+      EndJob(false, L.T("A instalação parou. Veja o log (também em setup-log.txt) e tente de novo: as etapas prontas são puladas.",
+                        "Setup stopped. See the log (also in setup-log.txt) and try again: finished steps are skipped."));
     }
     RefreshStatus();
   }
@@ -1282,7 +1352,11 @@ sealed partial class MainForm : Form {
                       L.T("Parar e fechar", "Stop and close"), L.T("Voltar", "Back"), true)) { e.Cancel = true; Restart = false; return; }
       copying?.Cancel();
       if (running != null) KillTree(running.Id);
+    } else if (recompJobs.Count > 0) {
+      if (!Dialog.Ask(this, Text, L.T("Um recompilador ainda está sendo baixado ou atualizado. Parar e fechar?", "A recompiler is still downloading or updating. Stop it and close?"),
+                      L.T("Parar e fechar", "Stop and close"), L.T("Voltar", "Back"), true)) { e.Cancel = true; Restart = false; return; }
     }
+    foreach (var c in recompJobs.Values.ToList()) c.Cancel();
   }
 
   // ------------------------------------------------------------------ play
