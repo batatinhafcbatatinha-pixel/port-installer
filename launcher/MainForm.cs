@@ -63,7 +63,7 @@ sealed partial class MainForm : Form {
   ToolStripMenuItem detailMenuItem, logMenuItem;
   ProgressLine progress;
   Panel pageDeps, pageSettings;
-  Form depsDialog;
+  Control depsDialog;   // the dependencies page while it shows
   readonly Dictionary<Setting, Control> editors = new Dictionary<Setting, Control>();
   readonly Dictionary<Setting, Control> rows = new Dictionary<Setting, Control>();
   ChoiceBox monitorCombo, refreshCombo;
@@ -84,7 +84,7 @@ sealed partial class MainForm : Form {
     this.registry = registry;
     startKey = selectKey;
     Text = Title();
-    try { Icon = Icon.ExtractAssociatedIcon(launcherPath); } catch (Exception) { }
+    try { Icon = Lib ? Logo.WindowIcon() : Icon.ExtractAssociatedIcon(launcherPath); } catch (Exception) { }
     Font = Theme.UI(10f);
     AutoScaleMode = AutoScaleMode.Dpi;
     ClientSize = new Size(1240, 760);
@@ -99,8 +99,9 @@ sealed partial class MainForm : Form {
     var menu = BuildMenu();
     appMenu = new ContextMenuStrip { Renderer = new DarkMenuRenderer(), BackColor = Theme.Surface2, ForeColor = Theme.Text, Font = Theme.UI(9.75f), ShowImageMargin = false };
     foreach (var top in menu.Items.OfType<ToolStripMenuItem>().ToList()) { appMenu.Items.Add(top); PrepareDropDown(top); }
-    var header = BuildHeader();
+    var header = libraryHeader = BuildHeader();
     BuildNav();
+    BuildPageHost();
     folderBar = new InfoBar();
     updateBar = new InfoBar();
     var status = BuildStatusBar();
@@ -111,7 +112,7 @@ sealed partial class MainForm : Form {
         ? L.T("Nenhum jogo ainda. Adicione uma ou mais pastas onde ficam as suas ISOs: o launcher procura nelas (e nas subpastas), reconhece o console e o jogo de cada disco e mostra as capas.",
               "No games yet. Add one or more folders that hold your ISOs: the launcher searches them (and their subfolders), recognises each disc's console and game and shows the covers.")
         : "";
-    nav.Changed += (s, e) => { library.Console = nav.Selected; Prefs.Set("console_tab", nav.Selected ?? ""); UpdateEmpty(); UpdateHeader(); };
+    nav.Changed += (s, e) => { LeavePage(); library.Console = nav.Selected; Prefs.Set("console_tab", nav.Selected ?? ""); UpdateEmpty(); UpdateHeader(); };
     library.ConsoleReset += (s, e) => { nav.Selected = null; nav.Invalidate(); UpdateHeader(); };
     emptyButton = new FlatButton(L.T("ADICIONAR PASTA DE JOGOS", "ADD A GAME FOLDER"), ButtonKind.Primary, 300, 48) { Font = Theme.Semi(11.5f), Visible = false };
     emptyButton.Click += (s, e) => AddFolders();
@@ -124,6 +125,7 @@ sealed partial class MainForm : Form {
 
     // Docking order: the last added sits outermost.
     Controls.Add(library);
+    Controls.Add(pageHost);
     Controls.Add(logSplitter);
     Controls.Add(logPanel);
     Controls.Add(detail);
@@ -138,6 +140,13 @@ sealed partial class MainForm : Form {
     SetDetailVisible(Prefs.Bool("show_details", true));
 
     FormClosing += OnClosing;
+    // "Same as Windows" follows a change of Windows' app mode at once.
+    Microsoft.Win32.UserPreferenceChangedEventHandler follow = (o, e) => {
+      if (Theme.Mode != Palettes.System || Theme.SystemDark() == Theme.Dark) return;
+      try { BeginInvoke(new Action(() => SetTheme(Palettes.System))); } catch (Exception) { }
+    };
+    Microsoft.Win32.SystemEvents.UserPreferenceChanged += follow;
+    FormClosed += (s, e) => Microsoft.Win32.SystemEvents.UserPreferenceChanged -= follow;
     KeyDown += OnKey;
     DragEnter += (s, e) => { if (e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy; };
     DragDrop += (s, e) => OnDrop(e.Data.GetData(DataFormats.FileDrop) as string[]);
@@ -179,7 +188,7 @@ sealed partial class MainForm : Form {
         AppendLog("== 2/5 " + L.T("Exemplo de etapa", "Example step"));
       }
       if (tab == 4) { library.Grid = false; viewSwitch.Grid = false; viewSwitch.Invalidate(); }
-      if (tab == 5) { ShowRecomps(); target = recompsDialog; }
+      if (tab == 5) ShowRecomps();
       if (tab == 6 || tab == 7) {
         // After the folder scan (the game must be in the library): open the window, picture it 12 s later.
         var opener = new System.Windows.Forms.Timer { Interval = 6000 };
@@ -199,11 +208,8 @@ sealed partial class MainForm : Form {
         opener.Start();
         return;
       }
-      if (tab == 1 || tab == 3) {
-        var dlg = tab == 1 ? OpenDepsDialog() : OpenSettingsDialog();
-        dlg.Show(this);
-        target = dlg;
-      }
+      if (tab == 1) ShowDeps();
+      if (tab == 3) ShowSettings();
       var timer = new System.Windows.Forms.Timer { Interval = 15000 };
       timer.Tick += (t, a) => {
         timer.Stop();
@@ -260,18 +266,6 @@ sealed partial class MainForm : Form {
 
   static FlowLayoutPanel Row(Color back, Padding margin) =>
       new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = back, Margin = margin, Padding = Padding.Empty };
-
-  Form PageDialog(string title, Control content, Size size) {
-    var f = new Form {
-      Text = title, Font = Theme.UI(10f), AutoScaleMode = AutoScaleMode.Dpi, ClientSize = size, MinimumSize = new Size(760, 480),
-      StartPosition = FormStartPosition.CenterParent, BackColor = Theme.Bg, ForeColor = Theme.Text, ShowInTaskbar = false, MinimizeBox = false, Icon = Icon,
-      KeyPreview = true,
-    };
-    f.KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) f.Close(); };
-    Theme.DarkTitle(f);
-    f.Controls.Add(content);
-    return f;
-  }
 
   // ------------------------------------------------------------------ menu bar
 
@@ -355,7 +349,7 @@ sealed partial class MainForm : Form {
     foreach (var t in themeNames) {
       string mode = t[0];
       var it = new ToolStripMenuItem(t[1]) { ForeColor = Theme.Text, Checked = Theme.Mode == mode };
-      it.Click += (s, e) => SetTheme(mode);
+      it.Click += (s, e) => { SetTheme(mode); foreach (var x in themeMenu.DropDownItems.OfType<ToolStripMenuItem>()) x.Checked = x == it; };
       themeMenu.DropDownItems.Add(it);
       if (mode == "light") themeMenu.DropDownItems.Add(Sep());
     }
@@ -442,13 +436,15 @@ sealed partial class MainForm : Form {
     Close();
   }
 
+  // The new colours at once, with everything open (no restart).
   void SetTheme(string mode) {
-    if (AnyJob) { Dialog.Info(this, Text, L.T("Espere terminar para trocar o tema.", "Wait for it to finish before changing the theme.")); return; }
-    Theme.Apply(mode);
+    Theme.Switch(mode);
     Theme.Save();
-    NextGame = Current?.Key ?? game?.Id;
-    Restart = true;
-    Close();
+    Theme.RecolorItems(appMenu.Items, Theme.LastMap);
+    appMenu.BackColor = Theme.Surface2;
+    foreach (var e in library.Entries.Where(x => x.Cover == null)) e.CoverDone = false;
+    library.Invalidate();
+    Invalidate(true);
   }
 
   void SetGrid(bool grid) {
@@ -471,10 +467,12 @@ sealed partial class MainForm : Form {
     if (on == logMax) return;
     logMax = on;
     SuspendLayout();
-    library.Visible = !on;
+    library.Visible = !on && !PageOpen;
+    pageHost.Visible = !on && PageOpen;
+    libraryHeader.Visible = !on && !PageOpen;
     logSplitter.Visible = !on && logPanel.Visible;
     logPanel.Dock = on ? DockStyle.Fill : DockStyle.Bottom;
-    if (on) { detail.Visible = detailRail.Visible = false; } else SetDetailVisible(Prefs.Bool("show_details", true));
+    if (on || PageOpen) { detail.Visible = detailRail.Visible = false; } else SetDetailVisible(Prefs.Bool("show_details", true));
     ResumeLayout();
     logMaxButton.Invalidate();
   }
@@ -483,7 +481,7 @@ sealed partial class MainForm : Form {
   void SetDetailVisible(bool on) {
     Prefs.Set("show_details", on);
     if (detailMenuItem != null && detailMenuItem.Checked != on) detailMenuItem.Checked = on;
-    if (logMax) return;
+    if (logMax || PageOpen) return;
     detail.Visible = on;
     detailRail.Visible = !on;
     if (on) { FitCover(); RenderDetail(); }
@@ -641,6 +639,7 @@ sealed partial class MainForm : Form {
   }
 
   void OnKey(object sender, KeyEventArgs e) {
+    if (e.KeyCode == Keys.Escape && PageOpen && !(ActiveControl is TextBox)) { LeavePage(); e.SuppressKeyPress = true; return; }
     if (e.Control && e.KeyCode == Keys.F) { search.Box.Focus(); search.Box.SelectAll(); e.SuppressKeyPress = true; }
   }
 
@@ -999,9 +998,10 @@ sealed partial class MainForm : Form {
 
   void ManageFolders() {
     if (!Lib) return;
-    using (var d = new FoldersDialog()) d.ShowDialog(this);
-    ShowFolderHint();
-    Rescan();
+    ShowPage(new AppPage {
+      Key = "folders", Title = L.T("Pastas de jogos", "Game folders"), Sub = L.T("Onde o launcher procura os seus discos", "Where the launcher looks for your discs"),
+      Content = new FoldersPage(), Tool = navFolders, Left = Rescan,
+    });
   }
 
   async void Rescan() {
@@ -1426,41 +1426,37 @@ sealed partial class MainForm : Form {
 
   // ------------------------------------------------------------------ PC settings and dependencies windows
 
-  Form OpenSettingsDialog() {
-    editors.Clear(); rows.Clear(); monitorCombo = refreshCombo = null;
-    pageSettings = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg, Padding = new Padding(26, 20, 26, 18) };
-    BuildSettingsPage();
-    LoadSettings();
-    var dlg = PageDialog(L.T("Configurações do PC", "PC settings") + "  ·  " + cfg.Game, pageSettings, new Size(920, 680));
-    dlg.FormClosing += (s, e) => { if (dirty && root != null) SaveSettings(); dirty = false; };
-    dlg.FormClosed += (s, e) => { editors.Clear(); rows.Clear(); monitorCombo = refreshCombo = null; pageSettings = null; };
-    return dlg;
-  }
-
   void ShowSettings() {
     if (Current == null || !IsCurrent(Current) || Current.NoProfile) return;
-    using (var dlg = OpenSettingsDialog()) dlg.ShowDialog(this);
-  }
-
-  Form OpenDepsDialog() {
-    pageDeps = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg, Padding = new Padding(26, 20, 26, 18) };
-    BuildDepsPage();
-    var dlg = PageDialog(L.T("Dependências", "Dependencies") + "  ·  " + cfg.Game, pageDeps, new Size(940, 600));
-    depsDialog = dlg;
-    dlg.FormClosed += (s, e) => { depsDialog = null; depsList = null; depsAllButton = null; depsRecheckButton = null; depsSummary = null; depButtons.Clear(); pageDeps = null; };
-    depsChecking = false;
-    CheckDeps();
-    return dlg;
+    LeavePage();
+    editors.Clear(); rows.Clear(); monitorCombo = refreshCombo = null;
+    pageSettings = new Panel { BackColor = Theme.Bg, Padding = new Padding(28, 4, 28, 18) };
+    BuildSettingsPage();
+    LoadSettings();
+    ShowPage(new AppPage {
+      Key = "settings", Title = L.T("Configurações do PC", "PC settings"), Sub = cfg.Game, Content = pageSettings,
+      Leaving = () => { if (dirty && root != null) SaveSettings(); dirty = false; },
+      Left = () => { editors.Clear(); rows.Clear(); monitorCombo = refreshCombo = null; pageSettings = null; },
+    });
   }
 
   void ShowDeps() {
     if (Current == null || !IsCurrent(Current) || Current.NoProfile) return;
-    using (var dlg = OpenDepsDialog()) dlg.ShowDialog(this);
+    LeavePage();
+    pageDeps = new Panel { BackColor = Theme.Bg, Padding = new Padding(28, 4, 28, 18) };
+    BuildDepsPage();
+    depsDialog = pageDeps;
+    ShowPage(new AppPage {
+      Key = "deps", Title = L.T("Dependências", "Dependencies"), Sub = cfg.Game, Content = pageDeps,
+      Left = () => { depsDialog = null; depsList = null; depsAllButton = null; depsRecheckButton = null; depsSummary = null; depButtons.Clear(); pageDeps = null; },
+    });
+    depsChecking = false;
+    CheckDeps();
   }
 
-  // A button in the dependencies window: close it, then act in the main window (the log shows there).
+  // A button of the dependencies page: back to the library, then act there (the log shows there).
   void FromDeps(Action action) {
-    depsDialog?.Close();
+    if (page?.Key == "deps") LeavePage();
     BeginInvoke(action);
   }
 }
@@ -1478,14 +1474,12 @@ sealed class PillLabel : Control {
 }
 
 // File > Game folders: the folders searched for discs, like an emulator's game directories list.
-sealed class FoldersDialog : Form {
+sealed class FoldersPage : Panel {
   readonly ListBox list = new ListBox { Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, DrawMode = DrawMode.OwnerDrawFixed, IntegralHeight = false };
-  public FoldersDialog() {
+  public FoldersPage() {
     Text = L.T("Pastas de jogos", "Game folders");
-    Font = Theme.UI(10f); AutoScaleMode = AutoScaleMode.Dpi; ClientSize = new Size(680, 440); MinimumSize = new Size(520, 340);
-    StartPosition = FormStartPosition.CenterParent; BackColor = Theme.Bg; ForeColor = Theme.Text; ShowInTaskbar = false; MinimizeBox = false;
-    Padding = new Padding(24, 18, 24, 16);
-    Theme.DarkTitle(this);
+    BackColor = Theme.Bg; ForeColor = Theme.Text;
+    Padding = new Padding(28, 4, 28, 18);
     var head = new Label {
       Dock = DockStyle.Top, Height = 54, ForeColor = Theme.Text2,
       Text = L.T("O launcher procura discos (.iso e pastas de disco extraído) nestas pastas e nas subpastas delas, e reconhece cada jogo pelo próprio disco.",
@@ -1497,8 +1491,6 @@ sealed class FoldersDialog : Form {
     Theme.DarkScroll(list);
     card.Controls.Add(list);
     var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 58, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(0, 14, 0, 0), BackColor = Theme.Bg };
-    var close = new FlatButton(L.T("Fechar", "Close"), ButtonKind.Primary, 120, 38) { Margin = Padding.Empty };
-    close.Click += (s, e) => Close();
     var remove = new FlatButton(L.T("Remover", "Remove"), ButtonKind.Secondary, 120, 38) { Margin = new Padding(0, 0, 10, 0) };
     remove.Click += (s, e) => {
       if (list.SelectedItem == null) return;
@@ -1507,16 +1499,14 @@ sealed class FoldersDialog : Form {
     };
     var add = new FlatButton(L.T("Adicionar pastas...", "Add folders..."), ButtonKind.Blue, 170, 38) { Margin = new Padding(0, 0, 10, 0) };
     add.Click += (s, e) => {
-      GameFolders.Add(FolderPicker.Pick(this, L.T("Escolha uma ou mais pastas com jogos", "Choose one or more folders with games")));
+      GameFolders.Add(FolderPicker.Pick(FindForm(), L.T("Escolha uma ou mais pastas com jogos", "Choose one or more folders with games")));
       Fill();
     };
-    bar.Controls.Add(close);
     bar.Controls.Add(remove);
     bar.Controls.Add(add);
     Controls.Add(card);
     Controls.Add(head);
     Controls.Add(bar);
-    CancelButton = close;
     Fill();
   }
 

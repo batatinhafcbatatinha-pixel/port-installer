@@ -11,6 +11,8 @@
     <RootNamespace>PortLauncher</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon Condition="Exists('$(GameIcon)')">$(GameIcon)</ApplicationIcon>
+    <!-- The launcher's own mark (drawn by Logo.cs; Launcher.exe with the logo option writes it) when no game icon is given. -->
+    <ApplicationIcon Condition="!Exists('$(GameIcon)')">Assets\port-launcher.ico</ApplicationIcon>
     <Deterministic>true</Deterministic>
     <DebugType>none</DebugType>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>

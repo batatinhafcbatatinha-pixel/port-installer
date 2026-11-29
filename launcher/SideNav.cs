@@ -26,6 +26,7 @@ sealed class SideNav : Control {
   public readonly List<Tool> Tools = new List<Tool>();
   public Tool MenuRow;
   public string Selected;
+  public bool PageOpen;     // a tool's page covers the library: no console row is lit
   public string Footer = "";
   public event EventHandler Changed;
 
@@ -82,7 +83,7 @@ sealed class SideNav : Control {
   protected override void OnMouseUp(MouseEventArgs e) {
     if (e.Button == MouseButtons.Left) {
       var h = Hit(e.Location);
-      if (h is Tab t) Select(t.Id);
+      if (h is Tab t) { if (PageOpen) { Selected = t.Id; Invalidate(); Changed?.Invoke(this, EventArgs.Empty); } else Select(t.Id); }
       else if (h is Tool tool) tool.Click?.Invoke();
     }
     base.OnMouseUp(e);
@@ -99,19 +100,17 @@ sealed class SideNav : Control {
     int pad = (int)(14 * k), rowH = (int)(38 * k), w = Width - pad * 2;
 
     // The launcher's mark and name.
-    var mark = new RectangleF(pad + 6 * k, 22 * k, 30 * k, 30 * k);
-    using (var b = new LinearGradientBrush(mark, Theme.Accent, Theme.Blue, 45f))
-    using (var path = Theme.Round(mark, 8 * k)) g.FillPath(b, path);
-    Glyphs.Draw(g, Glyph.Play, new RectangleF(mark.X + 8 * k, mark.Y + 7.5f * k, 15 * k, 15 * k), Color.White, 1.4f);
-    TextRenderer.DrawText(g, "Port", title, new Point((int)(mark.Right + 10 * k), (int)(mark.Y - 2 * k)), Theme.Text, TextFormatFlags.NoPadding);
-    TextRenderer.DrawText(g, "Launcher", subtitle, new Point((int)(mark.Right + 10 * k), (int)(mark.Y + 17 * k)), Theme.Text3, TextFormatFlags.NoPadding);
+    var mark = new RectangleF(pad + 4 * k, 20 * k, 36 * k, 36 * k);
+    Logo.Draw(g, mark);
+    TextRenderer.DrawText(g, "Port", title, new Point((int)(mark.Right + 10 * k), (int)(mark.Y + 1 * k)), Theme.Text, TextFormatFlags.NoPadding);
+    TextRenderer.DrawText(g, "Launcher", subtitle, new Point((int)(mark.Right + 10 * k), (int)(mark.Y + 20 * k)), Theme.Text3, TextFormatFlags.NoPadding);
 
     int y = (int)(78 * k);
     if (Tabs.Count > 0) {
       y = Heading(g, L.T("BIBLIOTECA", "LIBRARY"), y);
       foreach (var t in Tabs) {
         var r = new Rectangle(pad, y, w, rowH);
-        bool on = t.Id == Selected;
+        bool on = t.Id == Selected && !PageOpen;
         Row(g, r, on, Equals(hover, t));
         float bw = 30 * k, bh = 18 * k;
         var badge = new RectangleF(r.X + 10 * k, r.Y + (r.Height - bh) / 2, bw, bh);

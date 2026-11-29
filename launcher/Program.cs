@@ -33,6 +33,10 @@ static class Program {
     string shotFile = Arg(args, "--shot");
     int shotTab = int.TryParse(Arg(args, "--shot-tab"), out int t) ? t : 0;
 
+    // --logo <folder>: the launcher's mark as port-launcher.png and port-launcher.ico (Logo.cs).
+    string logoDir = Arg(args, "--logo");
+    if (logoDir != null) { Logo.WriteFiles(logoDir); return; }
+
     // Test aid: --check-updates <out.txt> writes what each update channel offers.
     string checkFile = Arg(args, "--check-updates");
     if (checkFile != null) {

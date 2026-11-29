@@ -12,14 +12,12 @@ namespace PortLauncher {
 
 sealed partial class MainForm {
   void ShowControllers() {
-    using (var dlg = OpenControllersDialog()) dlg.ShowDialog(this);
-  }
-
-  Form OpenControllersDialog() {
+    if (page?.Key == "pads") return;
+    LeavePage();
     string gameDir = root;
     string scopeDir = null;           // null: every game (the global file)
     bool loading = false;
-    var page = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg, Padding = new Padding(26, 20, 26, 18) };
+    var content = new Panel { BackColor = Theme.Bg, Padding = new Padding(28, 4, 28, 18) };
     var stack = Stack(Theme.Bg);
     var loaders = new List<Action>();  // re-read every editor for the current scope
 
@@ -245,21 +243,25 @@ sealed partial class MainForm {
     scope.SelectedIndexChanged += (o, e) => { if (scope.Selected == null) return; StopCapture(); scopeDir = scope.Selected.Value == 1 ? gameDir : null; LoadScope(); };
     refresh.Click += (o, e) => { if (Sdl.Start()) ReadPads(); };
 
-    page.Controls.Add(Scroller(stack));
-    var dlg = PageDialog(L.T("Controles", "Controllers") + (gameDir != null ? "  ·  " + cfg.Game : ""), page, new Size(940, 720));
-    dlg.FormClosed += (o, e) => { StopCapture(); timer.Dispose(); };
+    content.Controls.Add(Scroller(stack));
+    ShowPage(new AppPage {
+      Key = "pads", Title = L.T("Controles", "Controllers"), Sub = gameDir != null ? cfg.Game : null, Content = content, Tool = navPads,
+      Left = () => { StopCapture(); timer.Dispose(); },
+    });
     loading = true;
     scope.SelectedIndex = 0;
     loading = false;
     LoadScope();
-    dlg.Shown += (o, e) => Task.Run(() => Sdl.Start()).ContinueWith(t => {
-      if (dlg.IsDisposed) return;
-      dlg.BeginInvoke(new Action(() => {
-        if (t.Result) ReadPads();
-        else status.Text = L.T("Não foi possível listar os controles: ", "Could not list the controllers: ") + Sdl.Error;
-      }));
+    Task.Run(() => Sdl.Start()).ContinueWith(t => {
+      if (content.IsDisposed) return;
+      try {
+        BeginInvoke(new Action(() => {
+          if (content.IsDisposed) return;
+          if (t.Result) ReadPads();
+          else status.Text = L.T("Não foi possível listar os controles: ", "Could not list the controllers: ") + Sdl.Error;
+        }));
+      } catch (Exception) { }
     });
-    return dlg;
   }
 }
 

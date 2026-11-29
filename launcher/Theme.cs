@@ -2,6 +2,7 @@
 // sliders and tabs ignore dark colours: black text on dark, white borders).
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
@@ -66,22 +67,77 @@ static class Theme {
   [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
   [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)] static extern int SetWindowTheme(IntPtr hwnd, string app, string idList);
 
-  // Dark title bar (Windows 10 2004+ / 11; older builds ignore it).
+  // Dark title bar (Windows 10 2004+ / 11; older builds ignore it). It follows a theme switch (Switch).
   public static void DarkTitle(Form f) {
-    f.HandleCreated += (s, e) => {
-      int on = Dark ? 1 : 0;
-      if (DwmSetWindowAttribute(f.Handle, 20, ref on, 4) != 0) DwmSetWindowAttribute(f.Handle, 19, ref on, 4);
-      int caption = ColorTranslator.ToWin32(Surface);
-      DwmSetWindowAttribute(f.Handle, 35, ref caption, 4);  // caption colour (Windows 11)
-    };
+    if (f.IsHandleCreated) Title(f);
+    f.HandleCreated += (s, e) => Title(f);
   }
 
-  // Dark scroll bars on a scrolling panel or text box.
-  public static void DarkScroll(Control c) {
-    string theme = Dark ? "DarkMode_Explorer" : "Explorer";
-    if (c.IsHandleCreated) SetWindowTheme(c.Handle, theme, null);
-    c.HandleCreated += (s, e) => SetWindowTheme(c.Handle, theme, null);
+  static void Title(Form f) {
+    int on = Dark ? 1 : 0;
+    if (DwmSetWindowAttribute(f.Handle, 20, ref on, 4) != 0) DwmSetWindowAttribute(f.Handle, 19, ref on, 4);
+    int caption = ColorTranslator.ToWin32(Surface);
+    DwmSetWindowAttribute(f.Handle, 35, ref caption, 4);  // caption colour (Windows 11)
   }
+
+  // Dark scroll bars on a scrolling panel or text box (they follow a theme switch too).
+  public static void DarkScroll(Control c) {
+    Scrolled.Remove(c); Scrolled.Add(c, null);
+    if (c.IsHandleCreated) Scroll(c);
+    c.HandleCreated += (s, e) => Scroll(c);
+  }
+
+  static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Control, object> Scrolled = new System.Runtime.CompilerServices.ConditionalWeakTable<Control, object>();
+  static void Scroll(Control c) => SetWindowTheme(c.Handle, Dark ? "DarkMode_Explorer" : "Explorer", null);
+
+  static Color[] Palette() => new[] { Bg, Surface, Surface2, Hover, Border, Text, Text2, Text3, Accent, AccentHover, OnAccent,
+                                      Blue, BlueHover, Danger, DangerHover, Disabled, DisabledText, Link, Warn, Selection };
+
+  // Changes the theme with every window open: each colour of the old palette a control was given becomes the same
+  // colour of the new one (the controls that draw themselves read Theme at every paint), then everything repaints.
+  public static void Switch(string mode) {
+    var before = Palette();
+    Apply(mode);
+    var after = Palette();
+    var map = LastMap = new Dictionary<int, Color>();
+    for (int i = 0; i < before.Length; ++i) if (!map.ContainsKey(before[i].ToArgb())) map[before[i].ToArgb()] = after[i];
+    foreach (Form f in Application.OpenForms.Cast<Form>().ToList()) {
+      Recolor(f, map);
+      if (f.IsHandleCreated) {
+        Title(f);
+        // The title bar repaints on a frame change.
+        SetWindowPos(f.Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020);
+      }
+      f.Invalidate(true);
+    }
+  }
+
+  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+
+  static Color Map(Color c, Dictionary<int, Color> map) => c.A == 255 && map.TryGetValue(c.ToArgb(), out var n) ? n : c;
+
+  public static void Recolor(Control c, Dictionary<int, Color> map) {
+    c.BackColor = Map(c.BackColor, map);
+    c.ForeColor = Map(c.ForeColor, map);
+    if (c.IsHandleCreated && Scrolled.TryGetValue(c, out _)) Scroll(c);
+    if (c is ToolStrip ts) RecolorItems(ts.Items, map);
+    if (c.ContextMenuStrip != null) { c.ContextMenuStrip.BackColor = Map(c.ContextMenuStrip.BackColor, map); RecolorItems(c.ContextMenuStrip.Items, map); }
+    foreach (Control child in c.Controls) Recolor(child, map);
+    c.Invalidate();
+  }
+
+  public static void RecolorItems(ToolStripItemCollection items, Dictionary<int, Color> map) {
+    foreach (ToolStripItem i in items) {
+      i.ForeColor = Map(i.ForeColor, map);
+      if (i is ToolStripDropDownItem dd) {
+        dd.DropDown.BackColor = Map(dd.DropDown.BackColor, map);
+        RecolorItems(dd.DropDownItems, map);
+      }
+    }
+  }
+
+  // For menus that are not inside a window (a context menu shown on demand).
+  public static Dictionary<int, Color> LastMap = new Dictionary<int, Color>();
 
   public static void DrawCentered(Graphics g, string text, Font font, Color color, Rectangle r, TextFormatFlags extra = 0) =>
       TextRenderer.DrawText(g, text, font, r, color, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |

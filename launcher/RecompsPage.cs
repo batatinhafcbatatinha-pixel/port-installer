@@ -19,7 +19,7 @@ sealed partial class MainForm {
   Task<string> newsTask;
   bool newsRunning;
   DateTime newsAt = DateTime.MinValue;
-  RecompsDialog recompsDialog;
+  RecompsPage recompsDialog;   // the Recompilers page while it shows
 
   // Busy, or a recompiler downloading or updating (the language, the theme and a launcher update wait for both).
   bool AnyJob => Busy || recompJobs.Count > 0;
@@ -79,10 +79,14 @@ sealed partial class MainForm {
 
   void ShowRecomps() {
     if (!Lib) return;
-    if (recompsDialog != null && !recompsDialog.IsDisposed) { recompsDialog.Activate(); return; }
-    var d = recompsDialog = new RecompsDialog(this, registry);
-    d.FormClosed += (s, e) => { if (recompsDialog == d) recompsDialog = null; if (d.Changed) Rescan(); };
-    d.Show(this);
+    if (page?.Key == "recomps") return;
+    var d = new RecompsPage(this, registry);
+    ShowPage(new AppPage {
+      Key = "recomps", Title = L.T("Recompiladores", "Recompilers"), Sub = L.T("Um por console; os jogos de cada um aparecem na biblioteca", "One per console; each one's games show up in the library"),
+      Content = d, Tool = navRecomps,
+      Left = () => { if (recompsDialog == d) recompsDialog = null; if (d.Changed) Rescan(); },
+    });
+    recompsDialog = d;
     if (!NewsChecking && (DateTime.Now - newsAt).TotalMinutes > 5) CheckRecompNews();
   }
 
@@ -95,7 +99,7 @@ sealed partial class MainForm {
 
   internal async void DownloadRecomp(KnownRecomp k) {
     if (k == null || recompJobs.ContainsKey(k.Id)) return;
-    IWin32Window owner = recompsDialog != null && !recompsDialog.IsDisposed ? recompsDialog : (IWin32Window)this;
+    IWin32Window owner = this;
     string parent = FolderPicker.PickOne(owner, L.T($"Onde guardar o {k.Name} (uma pasta {k.Folder} é criada dentro)", $"Where to keep {k.Name} (a {k.Folder} folder is created inside)"), DefaultRecompParent());
     if (parent == null || recompJobs.ContainsKey(k.Id)) return;
     string target = Path.Combine(parent, k.Folder);
@@ -173,7 +177,7 @@ sealed partial class MainForm {
   }
 }
 
-sealed class RecompsDialog : Form {
+sealed class RecompsPage : Panel {
   readonly RecompRegistry reg;
   readonly MainForm main;
   readonly TableLayoutPanel list;
@@ -181,29 +185,19 @@ sealed class RecompsDialog : Form {
   readonly Label checkState;
   public bool Changed;
 
-  public RecompsDialog(MainForm main, RecompRegistry registry) {
+  public RecompsPage(MainForm main, RecompRegistry registry) {
     this.main = main;
     reg = registry;
     Text = L.T("Recompiladores", "Recompilers");
-    Font = Theme.UI(10f);
-    AutoScaleMode = AutoScaleMode.Dpi;
-    ClientSize = new Size(880, 580);
-    MinimumSize = new Size(700, 420);
-    StartPosition = FormStartPosition.CenterParent;
-    MinimizeBox = MaximizeBox = false;
-    ShowInTaskbar = false;
-    KeyPreview = true;
-    KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) Close(); };
     BackColor = Theme.Bg;
     ForeColor = Theme.Text;
-    Theme.DarkTitle(this);
-    var outer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, BackColor = Theme.Bg, Padding = new Padding(26, 20, 26, 18) };
+    var outer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, BackColor = Theme.Bg, Padding = new Padding(28, 4, 28, 18) };
     var top = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2, BackColor = Theme.Bg, Margin = new Padding(0, 0, 0, 14) };
     top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
     top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
     top.Controls.Add(new Label {
-      Text = L.T("Cada console tem o seu recompilador. Baixe os que quiser: só o código-fonte vem do GitHub, nada de nenhum jogo. Os jogos de cada um aparecem na aba do console.",
-                 "Each console has its own recompiler. Get the ones you want: only source code comes from GitHub, nothing from any game. Each one's games show up in its console tab."),
+      Text = L.T("Baixe os que quiser: só o código-fonte vem do GitHub, nada de nenhum jogo.",
+                 "Get the ones you want: only source code comes from GitHub, nothing from any game."),
       AutoSize = true, MaximumSize = new Size(560, 0), ForeColor = Theme.Text2, Margin = new Padding(0, 0, 16, 0) }, 0, 0);
     var checkBox = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = Theme.Bg, Anchor = AnchorStyles.Right | AnchorStyles.Top, Margin = Padding.Empty };
     check = new FlatButton(L.T("Procurar atualizações", "Check for updates"), ButtonKind.Secondary, 200, 34) { Margin = Padding.Empty };
@@ -274,7 +268,7 @@ sealed class RecompsDialog : Form {
         buttons.Controls.Add(Button(L.T("Abrir pasta", "Open folder"), ButtonKind.Secondary, 130, () => System.Diagnostics.Process.Start("explorer.exe", "\"" + r.Root + "\""), reg.Home == k.Id));
         if (reg.Home != k.Id) {
           var forget = Button(L.T("Tirar da lista", "Remove"), ButtonKind.Secondary, 130, () => {
-            if (!Dialog.Ask(this, Text, L.T($"Tirar o {k.Name} do launcher? A pasta fica no disco ({r.Root}).", $"Remove {k.Name} from the launcher? The folder stays on disk ({r.Root})."),
+            if (!Dialog.Ask(FindForm(), Text, L.T($"Tirar o {k.Name} do launcher? A pasta fica no disco ({r.Root}).", $"Remove {k.Name} from the launcher? The folder stays on disk ({r.Root})."),
                             L.T("Tirar", "Remove"), L.T("Cancelar", "Cancel"))) return;
             reg.Forget(k.Id); Changed = true; Fill();
           }, true);
@@ -295,12 +289,12 @@ sealed class RecompsDialog : Form {
   static string Compact(string path) => path.Length <= 52 ? path : path.Substring(0, 14) + "..." + path.Substring(path.Length - 35);
 
   void Locate(KnownRecomp k) {
-    string folder = FolderPicker.PickOne(this, L.T("A pasta do ", "The folder of ") + k.Name);
+    string folder = FolderPicker.PickOne(FindForm(), L.T("A pasta do ", "The folder of ") + k.Name);
     if (folder == null) return;
     Recomp r = null;
     try { r = Recomp.Find(folder); } catch (Exception) { }
     if (r == null || reg.Match(r)?.Id != k.Id) {
-      Dialog.Info(this, Text, L.T("Esta pasta não é do ", "This folder is not ") + k.Name + ".");
+      Dialog.Info(FindForm(), Text, L.T("Esta pasta não é do ", "This folder is not ") + k.Name + ".");
       return;
     }
     reg.Remember(k.Id, r.Root);

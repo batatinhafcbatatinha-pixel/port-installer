@@ -29,6 +29,9 @@ status bar.
   theme is seven colours (`Palettes.Make`: accent, background, surface, raised, track, muted, text); the other
   thirteen are derived. Add one there and it appears in both launchers' menus; the unit tests check that its text,
   hints, accent, links and selection are readable. The choice is saved as `theme=<id>` in `launcher.ini`.
+  On Windows a new theme applies at once with the window open (`Theme.Switch` maps each colour of the old palette
+  to the new one on every control; the controls that draw themselves read `Theme` at each paint), and *Same as
+  Windows* follows a change of Windows' app mode.
 - **Folder questions** (where to install, where to keep or find a recompiler, game folders): Explorer's own window in
   folder mode (`FolderPicker` in `launcher/Widgets.cs`), where a path can be typed or pasted. Linux and macOS use the
   desktop's file window (`Pickers` in `launcher-avalonia/Windows.cs`).
@@ -39,9 +42,13 @@ status bar.
   install, each in its own tab; the header shows the selected tab's step and progress and its **Stop** stops that job.
   The drawer is resized by its top edge (the height is saved as `log_height`) and fills the window with the expand
   button, F11 or a double click on its header.
-- **Recompilers window**: modeless. It checks what each installed recompiler's channel offers (`Updater.News`); one
+- **Recompilers page**: It checks what each installed recompiler's channel offers (`Updater.News`); one
   with a newer commit gets **Update**, which turns into **Stop** while it runs (git is killed or the download ends; an
   extraction already started finishes). A game of a recompiler being updated waits for the update.
+- **Pages** (`launcher/Pages.cs`): Recompilers, Game folders, Controllers, a game's PC settings and dependencies open
+  inside the main window in place of the library, with a back arrow (and Esc); patches and cheats are still a window.
+- **Logo** (`launcher/Logo.cs`): drawn in vectors; `Launcher.exe --logo <folder>` writes `port-launcher.png` (copied to
+  `launcher-avalonia/Assets/`) and `port-launcher.ico` (`launcher/Assets/`, the exe's icon when no game icon is given).
 - **Game panel**: the arrow at its top right hides it, the thin bar left in its place brings it back (also View > Game panel).
 
 PC settings and dependencies open in their own windows; the log is also in `games/<game>/setup-log.txt`.
