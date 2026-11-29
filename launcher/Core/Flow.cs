@@ -270,6 +270,27 @@ static class SettingsStore {
   public static bool Visible(Setting s, GameConfig cfg, string root) =>
       s.Requires != "vulkan" || (root != null && cfg.VulkanDir != null && Directory.Exists(Path.Combine(root, cfg.VulkanDir)));
 
+  // The settings of a game that are not at their default (what the game panel lists), with the value in words.
+  public static List<KeyValuePair<Setting, string>> Changed(GameConfig cfg, string root, string gameExe, string ini) {
+    var list = new List<KeyValuePair<Setting, string>>();
+    if (cfg == null || root == null || ini == null || !File.Exists(ini)) return list;
+    try {
+      var plain = cfg.PlainIni ? PlainIni.Read(ini) : null;
+      foreach (var s in cfg.Groups.SelectMany(g => g.Items)) {
+        if (!Visible(s, cfg, root)) continue;
+        int v = Read(s, cfg, root, gameExe, ini, plain);
+        if (v == s.Default) continue;
+        var c = s.Choices.FirstOrDefault(x => x.Value == v);
+        string text = c != null ? L.T(c.Pt, c.En)
+                    : s.Source != null ? L.T("mudado", "changed")
+                    : s.Div > 0 ? (v / (double)s.Div).ToString("0.00", CultureInfo.InvariantCulture)
+                    : v.ToString(CultureInfo.InvariantCulture);
+        list.Add(new KeyValuePair<Setting, string>(s, text));
+      }
+    } catch (Exception) { }
+    return list;
+  }
+
   public static int Read(Setting s, GameConfig cfg, string root, string gameExe, string ini, Dictionary<string, string> plain) {
     string section = s.Section ?? cfg.Section;
     Func<string, string> text = key => plain != null ? (plain.TryGetValue(key, out var v) ? v : "") : Ini.GetText(ini, section, key);
@@ -536,6 +557,20 @@ static class PatchChoices {
   }
 
   // PCSX2 names its patch files <serial>_<CRC of the boot executable>: the game as the patch repositories know it.
+  // The game as its choice files name it, without reading the disc (no CRC): enough to Load its choices.
+  public static PatchGame KeyOf(GameEntry e) {
+    var g = new PatchGame { Console = e.Console, Serial = e.Serial, Name = e.Name };
+    if (e.Console == "ps5") g.TitleId = e.Serial;
+    if (g.Serial == null && e.Console == "ps2" && e.Game != null) g.Serial = e.Game.Executables.Select(Covers.Serial).FirstOrDefault(x => x != null);
+    return g;
+  }
+
+  // The names of the patches or cheats turned on for a game.
+  public static List<string> Active(GameEntry e, PatchKind kind) {
+    try { return Load(KeyOf(e), kind).SelectMany(kv => kv.Value).Distinct().OrderBy(x => x, StringComparer.CurrentCultureIgnoreCase).ToList(); }
+    catch (Exception) { return new List<string>(); }
+  }
+
   public static PatchGame GameOf(GameEntry e) {
     var g = new PatchGame { Console = e.Console, Serial = e.Serial, Name = e.Name };
     if (e.Console == "ps5") g.TitleId = e.Serial;

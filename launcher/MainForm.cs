@@ -674,7 +674,8 @@ sealed partial class MainForm : Form {
     stack.Controls.Add(actions);
     stack.Controls.Add(detailFacts);
     stack.Controls.Add(detailNote);
-    var scroll = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Surface, Padding = new Padding(24, 4, 24, 16) };
+    // Scrolls only when the panel cannot hold everything even with the cover at its smallest.
+    var scroll = detailScroll = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Surface, Padding = new Padding(24, 4, 24, 16), AutoScroll = true };
     scroll.Controls.Add(stack);
     Theme.DarkScroll(scroll);
     detail.Controls.Add(scroll);
@@ -705,15 +706,68 @@ sealed partial class MainForm : Form {
     int widest = (int)(detail.ClientSize.Width * 0.5f * 1.38f) + K(52);
     int h = Math.Max(K(150), Math.Min(widest, room));
     if (h != detailCover.Height) detailCover.Height = h;
+    // The estimate above can miss by a few lines (text wraps): the cover gives what the scroll bar would need.
+    detail.PerformLayout();
+    int over = detailStack.Bottom + detailScroll.Padding.Bottom - detailScroll.ClientSize.Height - detailScroll.AutoScrollPosition.Y;
+    if (over > 0 && detailCover.Height > K(150)) { detailCover.Height = Math.Max(K(150), detailCover.Height - over); detail.PerformLayout(); }
   }
 
   readonly ToolTip factTip = new ToolTip();
+  Panel detailScroll;
+
+  // A heading of the panel (DISCO, PASTA DO JOGO...).
+  void FactHead(string label, Color color, int top = 12) =>
+      detailFacts.Controls.Add(Words(label.ToUpperInvariant(), Theme.Semi(7.75f), color, new Padding(0, top, 0, 3)));
+
+  int FactWidth => Math.Max(100, detailScroll.ClientSize.Width - detailScroll.Padding.Horizontal - 2);
+
+  // One line "name ........ value" (a setting of the game that is not the default, the patches it has on).
+  void FactPair(string name, string value, string tip = null, bool tag = false) {
+    var row = new TableLayoutPanel { ColumnCount = 2, RowCount = 1, Width = FactWidth, Height = K(22), Margin = Padding.Empty, BackColor = Theme.Surface,
+                                     Anchor = AnchorStyles.Left | AnchorStyles.Right };
+    row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55));
+    row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45));
+    var a = new Label { Text = name, Font = Theme.UI(9.25f), ForeColor = Theme.Text2, AutoSize = false, AutoEllipsis = true, Dock = DockStyle.Fill,
+                        TextAlign = ContentAlignment.MiddleLeft, Margin = Padding.Empty };
+    var b = new Label { Text = value, Font = tag ? Theme.UI(8.5f) : Theme.Semi(9.25f), ForeColor = tag ? Theme.Text3 : Theme.Text, AutoSize = false, AutoEllipsis = true, Dock = DockStyle.Fill,
+                        TextAlign = ContentAlignment.MiddleRight, Margin = Padding.Empty };
+    factTip.SetToolTip(a, tip ?? name + ": " + value);
+    factTip.SetToolTip(b, tip ?? name + ": " + value);
+    row.Controls.Add(a, 0, 0);
+    row.Controls.Add(b, 1, 0);
+    detailFacts.Controls.Add(row);
+  }
+
+  // What this game has of its own: settings off their default, patches and cheats turned on.
+  void GameChanges(GameEntry e) {
+    var patches = e.Console != null ? PatchChoices.Active(e, PatchKind.Patch) : new List<string>();
+    var cheats = e.Console != null ? PatchChoices.Active(e, PatchKind.Cheat) : new List<string>();
+    var settings = IsCurrent(e) && !e.NoProfile ? SettingsStore.Changed(cfg, root, GameExe, IniPath) : new List<KeyValuePair<Setting, string>>();
+    bool any = patches.Count + cheats.Count + settings.Count > 0;
+    if (!any && !(IsCurrent(e) && Installed)) return;
+    FactHead(L.T("Neste jogo", "In this game"), Theme.Accent, 18);
+    if (!any) {
+      detailFacts.Controls.Add(Words(L.T("Tudo no padrão: nenhum patch, cheat ou configuração mudada.", "All default: no patch, cheat or changed setting."),
+                                     Theme.UI(9f), Theme.Text3, Padding.Empty));
+      return;
+    }
+    foreach (var kv in settings) FactPair(L.T(kv.Key.Pt, kv.Key.En), kv.Value);
+    // Each patch and cheat by name (a long list ends in "+N more", all of them in its tooltip).
+    Action<string, List<string>> list = (what, names) => {
+      const int most = 6;
+      foreach (string n in names.Take(names.Count > most ? most - 1 : most)) FactPair(n, what, null, true);
+      if (names.Count > most)
+        FactPair("+" + (names.Count - most + 1) + L.T(" outros", " more"), what, string.Join("\n", names.Skip(most - 1)), true);
+    };
+    list("patch", patches);
+    list("cheat", cheats);
+  }
 
   void Fact(string label, string value, string full = null) {
     if (string.IsNullOrEmpty(value)) return;
-    detailFacts.Controls.Add(Words(label.ToUpperInvariant(), Theme.Semi(7.75f), Theme.Text3, new Padding(0, 12, 0, 3)));
+    FactHead(label, Theme.Text3);
     var v = new Label { Text = value, Font = Theme.UI(9.5f), ForeColor = Theme.Text2, AutoSize = false, AutoEllipsis = true, Margin = Padding.Empty,
-                        Width = Math.Max(100, detail.ClientSize.Width - K(48) - 4), Height = K(20), Anchor = AnchorStyles.Left | AnchorStyles.Right };
+                        Width = FactWidth, Height = K(20), Anchor = AnchorStyles.Left | AnchorStyles.Right };
     if (full != null || value.Length > 34) factTip.SetToolTip(v, full ?? value);
     detailFacts.Controls.Add(v);
   }
@@ -753,6 +807,7 @@ sealed partial class MainForm : Form {
       if (cfg.DiskGb > 0) Fact(L.T("Espaço necessário", "Space needed"), "~" + cfg.DiskGb + " GB");
       if (!string.IsNullOrEmpty(cfg.Minutes)) Fact(L.T("Primeira montagem", "First build"), L.T("cerca de ", "about ") + cfg.Minutes + " min");
     }
+    GameChanges(e);
     detailNote.Text = DetailNote(e);
     detail.ResumeLayout();
     FitCover();
@@ -901,7 +956,7 @@ sealed partial class MainForm : Form {
       foreach (var e in todo) {
         if (pass != coverPass) return;
         Bitmap b = null;
-        string url = e.Recomp?.CoverUrl ?? (e.Console == "ps2" ? Covers.DefaultPs2Url : null);
+        string url = Covers.UrlFor(e.Console, e.Recomp);
         try { b = Covers.Find(e.Key, e.Serial, e.Dir, e.Disc, url, online, CoverThumb.Load); } catch (Exception) { }
         try {
           BeginInvoke(new Action(() => {

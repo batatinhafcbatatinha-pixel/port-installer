@@ -817,13 +817,16 @@ static class CoverThumb {
     try {
       using (var s = new System.IO.MemoryStream(System.IO.File.ReadAllBytes(file)))
       using (var img = Image.FromStream(s)) {
-        float k = Math.Min(1f, Math.Min(360f / img.Height, 360f / img.Width));
-        int w = Math.Max(1, (int)(img.Width * k)), h = Math.Max(1, (int)(img.Height * k));
+        // A scan of the whole case (back, spine and front, wider than tall): only the front, at its right.
+        var src = new Rectangle(0, 0, img.Width, img.Height);
+        if (img.Width > img.Height * 1.15f) { int fw = (int)(img.Height * Covers.FrontAspect); src = new Rectangle(img.Width - fw, 0, fw, img.Height); }
+        float k = Math.Min(1f, Math.Min(360f / src.Height, 360f / src.Width));
+        int w = Math.Max(1, (int)(src.Width * k)), h = Math.Max(1, (int)(src.Height * k));
         var b = new Bitmap(w, h);
         using (var g = Graphics.FromImage(b)) {
           g.InterpolationMode = InterpolationMode.HighQualityBicubic;
           g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-          g.DrawImage(img, 0, 0, w, h);
+          g.DrawImage(img, new Rectangle(0, 0, w, h), src, GraphicsUnit.Pixel);
         }
         return b;
       }

@@ -212,6 +212,8 @@ static class Tests {
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Game configVersion=\"1\">\n  <Identity Name=\"TestGame\" Publisher=\"CN=Test\" Version=\"1.0.0.0\"/>\n" +
         "  <ExecutableList><Executable Name=\"game.exe\" TargetDeviceFamily=\"Scarlett\" Id=\"Game\"/></ExecutableList>\n" +
         "  <TitleId>1a2B3c4D</TitleId>\n  <ShellVisuals DefaultDisplayName=\"Test &amp; Game\" PublisherDisplayName=\"Test\"/>\n</Game>\n");
+    Check(Recomp.XsTitle(dump, out _) == null, "a config without the executable it names is not a dump (a project's sample)");
+    File.WriteAllText(Path.Combine(dump, "game.exe"), "MZ");
     Equal("xseries", Consoles.Identify(dump, out string label), "console of a dump with MicrosoftGame.config");
     Equal("1A2B3C4D", label, "title id");
     Equal("1A2B3C4D", Recomp.XsTitle(dump, out string name), "title id again");
@@ -220,10 +222,15 @@ static class Tests {
 
     string bare = Temp();
     File.WriteAllText(Path.Combine(bare, "MicrosoftGame.config"), "<Game configVersion=\"1\"><ShellVisuals DefaultDisplayName=\"ms-resource:Name\"/></Game>");
+    File.WriteAllText(Path.Combine(bare, "Game.exe"), "MZ");
     string id = Recomp.XsTitle(bare, out name);
     Check(id != null && id.Length == 8 && id == Recomp.XsTitle(bare, out _), "a config without a title id still gets a stable one");
     Check(name == null, "a resource reference is not a name");
     Check(Recomp.XsTitle(Temp(), out _) == null, "an empty folder is not a dump");
+    string sample = Temp();
+    File.WriteAllText(Path.Combine(sample, "MicrosoftGame.config"), "<Game><ExecutableList><Executable Name=\"t.exe\"/></ExecutableList><TitleId>FFFFFFFF</TitleId></Game>");
+    File.WriteAllText(Path.Combine(sample, "t.exe"), "MZ");
+    Check(Recomp.XsTitle(sample, out _) == null, "the placeholder title id FFFFFFFF (SDL's GDK test projects) is not a game");
 
     string root = Temp();
     File.WriteAllText(Path.Combine(root, "launcher.json"),

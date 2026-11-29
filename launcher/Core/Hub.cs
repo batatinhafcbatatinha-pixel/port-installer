@@ -131,7 +131,7 @@ sealed class RecompRegistry {
 
   // Signature of what the installed recompilers recognise: a change makes the scan read every disc again.
   public string Signature() =>
-      "v2 " + ((uint)string.Join(";", Installed.OrderBy(kv => kv.Key).Select(kv => kv.Key + ":" + kv.Value.Root + ":" +
+      "v3 " + ((uint)string.Join(";", Installed.OrderBy(kv => kv.Key).Select(kv => kv.Key + ":" + kv.Value.Root + ":" +
           string.Join("|", kv.Value.Games.Select(g => g.Id + "=" + string.Join(",", g.Required.Values.OrderBy(v => v)))))).GetHashCode()).ToString("x8");
 }
 

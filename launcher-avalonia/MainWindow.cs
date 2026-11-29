@@ -401,7 +401,7 @@ sealed partial class MainWindow : Window {
       foreach (var e in todo) {
         if (pass != coverPass) return;
         Bitmap b = null;
-        string url = e.Recomp?.CoverUrl ?? (e.Console == "ps2" ? Covers.DefaultPs2Url : null);
+        string url = Covers.UrlFor(e.Console, e.Recomp);
         try { b = Covers.Find(e.Key, e.Serial, e.Dir, e.Disc, url, online, CoverThumb.Load); } catch (Exception) { }
         Dispatcher.UIThread.Post(() => {
           e.Cover = b; e.CoverDone = true;

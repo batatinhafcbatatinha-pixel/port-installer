@@ -67,6 +67,48 @@ static class GameFolders {
 // Cover pictures: which file to show for each game (each window makes its own small bitmap of it).
 static class Covers {
   public const string DefaultPs2Url = "https://raw.githubusercontent.com/xlenore/ps2-covers/main/covers/default/{serial}.jpg";
+  // Xbox 360: the box art of the Xbox Marketplace, by title id.
+  public const string X360Url = "http://download.xbox.com/content/images/66acd000-77fe-1000-9115-d802{serial_lower}/1033/boxartlg.jpg";
+  // Original Xbox: MobCat's list of every game (github.com/MobCat/MobCats-original-xbox-game-list), see MobCatCover.
+  public const string XboxUrl = "mobcat:{serial}";
+  // The front of a DVD case over its height; a wider picture is a scan of the whole case and is cut to its right part.
+  public const float FrontAspect = 0.70f;
+
+  // Where a console's covers come from when its recompiler's launcher.json names none ("cover_url").
+  public static string UrlFor(string console, Recomp recomp) =>
+      recomp?.CoverUrl ?? (console == "ps2" ? DefaultPs2Url : console == "x360" ? X360Url : console == "xbox" ? XboxUrl : null);
+
+  // An original Xbox title id (4541007B) is a publisher (the first two bytes as letters: EA) and a game number
+  // (0x007B = 123); MobCat names a cover <publisher><number><version><region>.jpg (EA12302A.jpg), one folder per
+  // publisher. The folder's list is read once a month; the American cover comes first, then the European, then any.
+  // Null when the list has none for the game; throws when the list could not be read (tried again next time).
+  static string MobCatCover(string titleId) {
+    if (titleId == null || !Regex.IsMatch(titleId, "^[0-9A-Fa-f]{8}$")) return null;
+    string pub = "" + (char)Convert.ToByte(titleId.Substring(0, 2), 16) + (char)Convert.ToByte(titleId.Substring(2, 2), 16);
+    if (!Regex.IsMatch(pub, "^[A-Z0-9]{2}$")) return null;
+    string prefix = pub + Convert.ToInt32(titleId.Substring(4), 16).ToString("D3");
+    string listFile = Path.Combine(CacheDir, "mobcat-" + pub + ".txt");
+    string[] names;
+    if (File.Exists(listFile) && DateTime.UtcNow - File.GetLastWriteTimeUtc(listFile) < TimeSpan.FromDays(30)) names = File.ReadAllLines(listFile);
+    else {
+      try {
+        using (var web = new WebClient()) {
+          web.Headers[HttpRequestHeader.UserAgent] = "port-launcher";
+          web.Headers[HttpRequestHeader.Accept] = "application/vnd.github+json";
+          var list = Json.Parse(web.DownloadString("https://api.github.com/repos/MobCat/MobCats-original-xbox-game-list/contents/cover/" + pub)) as System.Collections.IEnumerable;
+          names = (list ?? new object[0]).Cast<object>().OfType<IDictionary<string, object>>()
+                  .Select(d => d.TryGetValue("name", out var n) ? Convert.ToString(n) : null).Where(n => n != null).ToArray();
+        }
+      } catch (WebException ex) when ((ex.Response as HttpWebResponse)?.StatusCode == HttpStatusCode.NotFound) { names = new string[0]; }
+      Directory.CreateDirectory(CacheDir);
+      File.WriteAllLines(listFile, names);
+    }
+    string best = names.Where(n => n.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && n.Length == prefix.Length + 7)
+                       .OrderBy(n => "AEJ".IndexOf(char.ToUpperInvariant(n[prefix.Length + 2])) is int i && i >= 0 ? i : 9).ThenBy(n => n)
+                       .FirstOrDefault();
+    return best == null ? null : "https://raw.githubusercontent.com/MobCat/MobCats-original-xbox-game-list/main/cover/" + pub + "/" + best;
+  }
+
   static string CacheDir => Path.Combine(Prefs.Cache, "covers");
   static string CustomDir => Path.Combine(Prefs.Dir, "covers");
   static readonly string[] Exts = { ".png", ".jpg", ".jpeg" };
@@ -127,7 +169,11 @@ static class Covers {
       if (File.Exists(miss) && DateTime.UtcNow - File.GetLastWriteTimeUtc(miss) < TimeSpan.FromDays(7)) return null;
       try {
         Directory.CreateDirectory(CacheDir);
-        string url = urlTemplate.Replace("{serial}", serial).Replace("{serial_}", serial.Replace('-', '_'));
+        string url = urlTemplate.Replace("{serial}", serial).Replace("{serial_}", serial.Replace('-', '_')).Replace("{serial_lower}", serial.ToLowerInvariant());
+        if (url.StartsWith("mobcat:")) {
+          url = MobCatCover(url.Substring(7));
+          if (url == null) { File.WriteAllText(miss, ""); return null; }
+        }
         string ext = url.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ? ".png" : ".jpg";
         string f = Path.Combine(CacheDir, SafeName(serial) + ext), part = f + ".part";
         using (var web = new WebClient()) {

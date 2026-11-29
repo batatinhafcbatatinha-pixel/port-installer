@@ -20,7 +20,10 @@ status bar.
   them with the recompiler's generic path and starts at once, without a question.
 - **Covers**: your own picture (Game > Choose cover), `games/<game>/cover.png|jpg`, the disc's icon (PSP `ICON0.PNG`), or,
   when View > Download covers is on, a picture by disc serial from the recompiler's `cover_url` (`{serial}` = `SLUS-12345`;
-  PS2 default: the xlenore/ps2-covers collection, as PCSX2 uses). Without one, a tile is drawn from the name.
+  PS2 default: the xlenore/ps2-covers collection, as PCSX2 uses; Xbox 360: the Xbox Marketplace box art by title id;
+  original Xbox: MobCat's original-xbox-game-list, whose scans of the whole case are cut to the front). Without one, a
+  tile is drawn from the name. A folder with a `MicrosoftGame.config` counts as an Xbox Series dump only with a real
+  title id (not the `FFFFFFFF` of sample projects such as SDL's GDK tests) and the executable it names.
 - **Updates** (Updates menu): channel *Stable* (the newest release) or *Nightly* (the build of the newest commit, kept by
   CI in the `nightly` pre-release); check on start, update the launcher automatically, and optionally update the
   recompiler (git pull for a clone, the source ZIP otherwise; stable follows its newest release when it has one).
@@ -50,6 +53,8 @@ status bar.
 - **Logo** (`launcher/Logo.cs`): drawn in vectors; `Launcher.exe --logo <folder>` writes `port-launcher.png` (copied to
   `launcher-avalonia/Assets/`) and `port-launcher.ico` (`launcher/Assets/`, the exe's icon when no game icon is given).
 - **Game panel**: the arrow at its top right hides it, the thin bar left in its place brings it back (also View > Game panel).
+  *In this game* lists what the game has of its own: settings off their default (`SettingsStore.Changed`) and the
+  patches and cheats turned on (`PatchChoices.Active`). The cover shrinks first; the panel scrolls only past that.
 
 PC settings and dependencies open in their own windows; the log is also in `games/<game>/setup-log.txt`.
 

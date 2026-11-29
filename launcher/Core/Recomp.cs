@@ -62,6 +62,13 @@ sealed class Recomp {
     if (m.Success && !m.Groups[1].Value.StartsWith("ms-resource:", StringComparison.OrdinalIgnoreCase))
       name = WebUtility.HtmlDecode(m.Groups[1].Value).Trim();
     m = Regex.Match(text, @"<TitleId>\s*([0-9A-Fa-f]{8})\s*</TitleId>", RegexOptions.IgnoreCase);
+    // A project's sample config (SDL's GDK tests, a template) is no game: FFFFFFFF is the placeholder title id, and a
+    // dump holds the executable its config names.
+    if (m.Success && (m.Groups[1].Value.ToUpperInvariant() == "FFFFFFFF" || m.Groups[1].Value == "00000000")) return null;
+    var exe = Regex.Match(text, @"<Executable\b[^>]*\bName\s*=\s*""([^""]+)""", RegexOptions.IgnoreCase);
+    bool hasExe = exe.Success ? File.Exists(Path.Combine(path, exe.Groups[1].Value.Replace('\\', '/').Replace('/', Path.DirectorySeparatorChar)))
+                              : Directory.EnumerateFiles(path, "*.exe").Any();
+    if (!hasExe) return null;
     return m.Success ? m.Groups[1].Value.ToUpperInvariant() : Sha256(config).Substring(0, 8).ToUpperInvariant();
   }
 

@@ -34,7 +34,18 @@ static class CoverThumb {
   public static Bitmap Load(string file) {
     try {
       using (var s = new MemoryStream(File.ReadAllBytes(file))) {
-        var full = new Bitmap(s);
+        Bitmap full = new Bitmap(s);
+        // A scan of the whole case (back, spine and front, wider than tall): only the front, at its right.
+        if (full.PixelSize.Width > full.PixelSize.Height * 1.15) {
+          try {
+            int fh = full.PixelSize.Height, fw = (int)(fh * Covers.FrontAspect);
+            var front = new RenderTargetBitmap(new PixelSize(fw, fh));
+            using (var ctx = front.CreateDrawingContext())
+              ctx.DrawImage(full, new Rect(full.PixelSize.Width - fw, 0, fw, fh), new Rect(0, 0, fw, fh));
+            full.Dispose();
+            full = front;
+          } catch (Exception) { }
+        }
         double k = Math.Min(1.0, Math.Min(360.0 / full.PixelSize.Height, 360.0 / full.PixelSize.Width));
         if (k >= 1) return full;
         var small = full.CreateScaledBitmap(new PixelSize(Math.Max(1, (int)(full.PixelSize.Width * k)), Math.Max(1, (int)(full.PixelSize.Height * k))), BitmapInterpolationMode.HighQuality);
