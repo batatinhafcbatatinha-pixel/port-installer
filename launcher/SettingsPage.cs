@@ -12,7 +12,10 @@ namespace PortLauncher {
 sealed partial class MainForm {
   // ------------------------------------------------------------------ PC settings page
 
+  readonly Dictionary<FileRequirement, Label> fileStatus = new Dictionary<FileRequirement, Label>();
+
   void BuildSettingsPage() {
+    fileStatus.Clear();
     var stack = Stack(Theme.Bg);
     settingsNote = Words("", Theme.UI(9.5f), Theme.Text3, new Padding(4, 0, 4, 14));
     stack.Controls.Add(settingsNote);
@@ -22,6 +25,22 @@ sealed partial class MainForm {
     foreach (var g in cfg.Groups) {
       var card = AddCard(stack, out _);
       card.Controls.Add(Words(L.T(g).ToUpperInvariant(), Theme.Semi(9.5f), Theme.Accent, new Padding(0, 0, 0, 4)));
+      // The files some of these settings need: found where, or a folder to pick (requires_files).
+      foreach (var r in g.Requirements()) {
+        FileRequirements.Refresh(r, root, cfg.ToolsRoot);
+        var fileRow = new TableLayoutPanel { ColumnCount = 2, AutoSize = true, Anchor = AnchorStyles.Left | AnchorStyles.Right, BackColor = Theme.Surface, Margin = Padding.Empty, Padding = new Padding(0, 6, 0, 6) };
+        fileRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        fileRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 380));
+        var status = Words("", Theme.UI(9.5f), Theme.Text2, new Padding(0, 8, 24, 0));
+        status.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+        fileRow.Controls.Add(status, 0, 0);
+        var pick = new FlatButton(L.T("Escolher pasta...", "Select folder..."), ButtonKind.Secondary, 190, 36) { Anchor = AnchorStyles.Right, Margin = Padding.Empty };
+        var req = r;
+        pick.Click += (o, e) => PickFiles(req);
+        fileRow.Controls.Add(pick, 1, 0);
+        card.Controls.Add(fileRow);
+        fileStatus[r] = status;
+      }
       bool first = true;
       foreach (var s in g.Items) {
         var row = new TableLayoutPanel { ColumnCount = 2, AutoSize = true, Anchor = AnchorStyles.Left | AnchorStyles.Right, BackColor = Theme.Surface, Margin = Padding.Empty, Padding = new Padding(0, 12, 0, 12) };
@@ -105,7 +124,7 @@ sealed partial class MainForm {
         foreach (var g in gpus) box.Items.Add(new ChoiceBox.Entry { Value = g.Key, Text = g.Value });
         return;
     }
-    foreach (var c in s.Choices) box.Items.Add(new ChoiceBox.Entry { Value = c.Value, Text = L.T(c) });
+    foreach (var c in s.Choices) if (SettingsStore.Offered(c, cfg, root)) box.Items.Add(new ChoiceBox.Entry { Value = c.Value, Text = L.T(c) });
   }
 
   void RefillRefresh() {
@@ -144,6 +163,46 @@ sealed partial class MainForm {
 
   bool SettingVisible(Setting s) => SettingsStore.Visible(s, cfg, root);
 
+  // "<name>: found in <folder>" / "not found" on each requirement's row.
+  void ShowFileStatus() {
+    foreach (var kv in fileStatus) {
+      string dir = FileRequirements.Found(kv.Key, root, cfg.ToolsRoot);
+      string name = L.Pt ? kv.Key.Pt : kv.Key.En;
+      kv.Value.Text = dir != null ? name + L.T(": encontrados em ", ": found in ") + dir
+                                  : name + L.T(": não encontrados (escolha a pasta que tem os arquivos)", ": not found (select the folder that has the files)");
+      kv.Value.ForeColor = dir != null ? Theme.Text2 : Theme.Text3;
+    }
+  }
+
+  // The choices that need files, offered again after a pick (the value kept when it is still offered).
+  void RefillFileChoices() {
+    bool was = loading;
+    loading = true;
+    foreach (var kv in editors)
+      if (kv.Value is ChoiceBox box && kv.Key.Source == null && kv.Key.Choices.Any(c => c.Files != null)) {
+        int keep = box.Selected?.Value ?? kv.Key.Default;
+        FillChoices(kv.Key, box, null, null);
+        box.Select(keep, kv.Key.Default);
+        box.Invalidate();
+      }
+    loading = was;
+  }
+
+  void PickFiles(FileRequirement r) {
+    string name = L.Pt ? r.Pt : r.En;
+    string dir = FolderPicker.PickOne(FindForm(), L.T("A pasta com os arquivos de ", "The folder with the files of ") + name, FileRequirements.Found(r, root, cfg.ToolsRoot));
+    if (dir == null) return;
+    if (!FileRequirements.Pick(r, root, dir, out var missing)) {
+      Dialog.Info(FindForm(), name, L.T("Esta pasta não tem todos os arquivos. Faltam:\n", "This folder does not have every file. Missing:\n") +
+                                    string.Join("\n", missing) + "\n\n" + dir);
+      return;
+    }
+    ShowFileStatus();
+    foreach (var kv in rows) kv.Value.Visible = SettingVisible(kv.Key);
+    RefillFileChoices();
+    SettingsStore.WriteFolders(cfg, root);
+  }
+
   void LoadSettings() {
     string ini = IniPath;
     bool ready = ini != null && Directory.Exists(Path.GetDirectoryName(ini));
@@ -155,6 +214,7 @@ sealed partial class MainForm {
               "You can look at the options now; to save them, install the game first (the settings are kept next to it).");
     saveButton.Enabled = ready; defaultsButton.Enabled = ready;
     loading = true;
+    ShowFileStatus();
     foreach (var kv in rows) kv.Value.Visible = SettingVisible(kv.Key);
     // Monitor first: the refresh list depends on it.
     var plain = ready && cfg.PlainIni ? PlainIni.Read(ini) : null;
@@ -175,6 +235,7 @@ sealed partial class MainForm {
     if (ini == null || !Directory.Exists(Path.GetDirectoryName(ini))) return;
     var plain = cfg.PlainIni ? PlainIni.Read(ini) : null;
     foreach (var s in editors.Keys) if (SettingVisible(s)) WriteSetting(s, GetEditor(s), ini, plain);
+    SettingsStore.WriteFolders(cfg, root, ini, plain);
     if (plain != null) PlainIni.Write(ini, plain);
     dirty = false;
     saveState.Text = L.T("Salvo. O jogo usa estas opções na próxima vez que abrir.", "Saved. The game uses these options the next time it starts.");

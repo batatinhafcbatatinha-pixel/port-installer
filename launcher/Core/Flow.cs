@@ -272,7 +272,10 @@ static class Runner {
   }
 
   // The game's start script (Play.cmd on Windows, Play.sh on Linux / macOS).
-  public static ProcessStartInfo Play(GameConfig cfg, string root) => OS.ScriptStart(Path.Combine(root, cfg.Play), "", root);
+  public static ProcessStartInfo Play(GameConfig cfg, string root) {
+    SettingsStore.WriteFolders(cfg, root);   // the player's files (requires_files) where they are now
+    return OS.ScriptStart(Path.Combine(root, cfg.Play), "", root);
+  }
 
   // The setup's step lines: "== 2/5 Python".
   public static readonly Regex StepLine = new Regex(@"^== (\d)/(\d) (.*)$");
@@ -287,7 +290,31 @@ static class SettingsStore {
       s.Source == null && s.Choices.Count == 2 && s.Choices.Any(c => c.Value == 0 && OffWords.Contains(c.Pt)) && s.Choices.Any(c => c.Value == 1);
 
   public static bool Visible(Setting s, GameConfig cfg, string root) =>
-      s.Requires != "vulkan" || (root != null && cfg.VulkanDir != null && Directory.Exists(Path.Combine(root, cfg.VulkanDir)));
+      (s.Requires != "vulkan" || (root != null && cfg.VulkanDir != null && Directory.Exists(Path.Combine(root, cfg.VulkanDir)))) &&
+      (s.Files == null || FileRequirements.Found(s.Files, root, cfg.ToolsRoot) != null);
+
+  // A choice whose files (requires_files) are not found is not offered.
+  public static bool Offered(Choice c, GameConfig cfg, string root) => c.Files == null || FileRequirements.Found(c.Files, root, cfg.ToolsRoot) != null;
+
+  // The same into the game's ini file, when the game is installed (its folder exists).
+  public static void WriteFolders(GameConfig cfg, string root) {
+    try {
+      if (cfg == null || root == null || cfg.Ini == null || cfg.Requirements().Count == 0) return;
+      string ini = Path.Combine(root, cfg.Ini);
+      if (!Directory.Exists(Path.GetDirectoryName(ini))) return;
+      var plain = cfg.PlainIni ? PlainIni.Read(ini) : null;
+      WriteFolders(cfg, root, ini, plain);
+      if (plain != null) PlainIni.Write(ini, plain);
+    } catch (Exception) { }
+  }
+
+  // The folder of each "requires_files" into the ini (its key; empty when not found), for the game's scripts.
+  public static void WriteFolders(GameConfig cfg, string root, string ini, Dictionary<string, string> plain) {
+    foreach (var r in cfg.Requirements()) {
+      string dir = FileRequirements.Found(r, root, cfg.ToolsRoot) ?? "";
+      if (plain != null) plain[r.Key] = dir; else Ini.PutText(ini, cfg.Section, r.Key, dir);
+    }
+  }
 
   // The settings of a game that are not at their default (what the game panel lists), with the value in words.
   public static List<KeyValuePair<Setting, string>> Changed(GameConfig cfg, string root, string gameExe, string ini) {

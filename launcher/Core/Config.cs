@@ -15,6 +15,7 @@ sealed class Choice {
   public string Pt, En;
   public string Word;                                                      // "word" files: the text stored for it
   public Dictionary<string, int> Set = new Dictionary<string, int>();      // several keys at once (PS2 resolution)
+  public FileRequirement Files;                                            // "requires_files": offered only when found
 }
 
 sealed class Setting {
@@ -25,6 +26,7 @@ sealed class Setting {
   public int Min, Max, Step;    // slider when Max > Min
   public bool Restart;          // read when the game starts (shown for information only)
   public string Requires;       // e.g. "vulkan": hidden when that part is missing
+  public FileRequirement Files; // "requires_files" (its own or its group's): hidden until the player's files are found
   // Where the value lives when it is not Key in the game's ini section:
   public string Section;        // another section of the same ini (one game's mouse: [controles])
   public string File;           // another file next to the game, relative to the kit (PS2 video-settings.cfg)
@@ -34,7 +36,12 @@ sealed class Setting {
 
 sealed class Group {
   public string Pt, En;
+  public FileRequirement Files; // "requires_files" of the whole group
   public List<Setting> Items = new List<Setting>();
+
+  // The file requirements shown on this group's card (a "found in / not found" row each).
+  public List<FileRequirement> Requirements() =>
+      new[] { Files }.Concat(Items.SelectMany(s => new[] { s.Files }.Concat(s.Choices.Select(c => c.Files)))).Where(r => r != null).GroupBy(r => r.Id).Select(x => x.First()).ToList();
 }
 
 sealed class ToolDep {
@@ -54,6 +61,10 @@ sealed class GameConfig {
   public bool PlainIni;         // key=value lines without sections (PS2 pc-settings.ini)
   public int DiskGb;
   public List<Group> Groups = new List<Group>();
+
+  // Every distinct "requires_files" of the settings.
+  public List<FileRequirement> Requirements() =>
+      Groups.SelectMany(g => g.Requirements()).GroupBy(r => r.Id).Select(x => x.First()).ToList();
 
   static string Str(IDictionary<string, object> d, string k, string def = null) =>
       d.TryGetValue(k, out var v) && v != null ? Convert.ToString(v, CultureInfo.InvariantCulture) : def;
@@ -97,7 +108,7 @@ sealed class GameConfig {
 
   static void ParseGroups(IDictionary<string, object> d, List<Group> groups) {
     foreach (var g in List(d, "groups")) {
-      var group = new Group { Pt = Str(g, "pt"), En = Str(g, "en") };
+      var group = new Group { Pt = Str(g, "pt"), En = Str(g, "en"), Files = FileRequirement.Parse(g.TryGetValue("requires_files", out var gr) ? gr : null) };
       foreach (var s in List(g, "items")) {
         var item = new Setting {
           Key = Str(s, "key"), Pt = Str(s, "pt"), En = Str(s, "en"), HelpPt = Str(s, "help_pt", ""),
@@ -105,9 +116,11 @@ sealed class GameConfig {
           Min = Int(s, "min"), Max = Int(s, "max"), Step = Math.Max(1, Int(s, "step", 1)),
           Restart = s.TryGetValue("restart", out var r) && r is bool b && b, Requires = Str(s, "requires"),
           Section = Str(s, "section"), File = Str(s, "file"), Store = Str(s, "store"), Div = Int(s, "div"),
+          Files = FileRequirement.Parse(s.TryGetValue("requires_files", out var fr) ? fr : null) ?? group.Files,
         };
         foreach (var ch in List(s, "choices")) {
-          var choice = new Choice { Value = Int(ch, "v"), Pt = Str(ch, "pt"), En = Str(ch, "en", Str(ch, "pt")), Word = Str(ch, "word") };
+          var choice = new Choice { Value = Int(ch, "v"), Pt = Str(ch, "pt"), En = Str(ch, "en", Str(ch, "pt")), Word = Str(ch, "word"),
+                                    Files = FileRequirement.Parse(ch.TryGetValue("requires_files", out var cr) ? cr : null) };
           if (ch.TryGetValue("set", out var set) && set is IDictionary<string, object> keys)
             foreach (var kv in keys) choice.Set[kv.Key] = Convert.ToInt32(kv.Value, CultureInfo.InvariantCulture);
           item.Choices.Add(choice);

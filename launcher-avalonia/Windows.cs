@@ -140,6 +140,7 @@ sealed partial class MainWindow {
 
   readonly Dictionary<Setting, Control> editors = new Dictionary<Setting, Control>();
   readonly Dictionary<Setting, Control> rows = new Dictionary<Setting, Control>();
+  readonly Dictionary<FileRequirement, TextBlock> fileStatus = new Dictionary<FileRequirement, TextBlock>();
   ChoiceBox monitorCombo, refreshCombo;
   TextBlock settingsNote, saveState;
   FlatButton saveButton, defaultsButton;
@@ -157,7 +158,7 @@ sealed partial class MainWindow {
   }
 
   Control BuildSettingsPage() {
-    editors.Clear(); rows.Clear(); monitorCombo = refreshCombo = null;
+    editors.Clear(); rows.Clear(); fileStatus.Clear(); monitorCombo = refreshCombo = null;
     var stack = new StackPanel();
     settingsNote = Words("", Look.UI(), 9.5, Look.Text3, new Thickness(4, 0, 4, 14));
     stack.Children.Add(settingsNote);
@@ -166,6 +167,20 @@ sealed partial class MainWindow {
     foreach (var g in cfg.Groups) {
       var inner = new StackPanel();
       inner.Children.Add(Words(L.T(g).ToUpperInvariant(), Look.Semi, 9.5, Look.Accent, new Thickness(0, 0, 0, 4)));
+      // The files some of these settings need: found where, or a folder to pick (requires_files).
+      foreach (var r in g.Requirements()) {
+        FileRequirements.Refresh(r, root, cfg.ToolsRoot);
+        var status = Words("", Look.UI(), 9.5, Look.Text2, new Thickness(0, 0, 24, 0));
+        status.VerticalAlignment = VerticalAlignment.Center;
+        var pick = new FlatButton(L.T("Escolher pasta...", "Select folder..."), ButtonKind.Secondary, 190, 36) { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+        var req = r;
+        pick.Click += async (o, e) => await PickFiles(req);
+        Grid.SetColumn(pick, 1);
+        var fileRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,380"), Margin = new Thickness(0, 6) };
+        fileRow.Children.Add(status); fileRow.Children.Add(pick);
+        inner.Children.Add(fileRow);
+        fileStatus[r] = status;
+      }
       bool first = true;
       foreach (var s in g.Items) {
         if (s.Store == "gpu_pref" && !OS.Windows) continue;   // Windows' per-program graphics preference
@@ -248,7 +263,7 @@ sealed partial class MainWindow {
         foreach (var g in gpus) box.Items.Add(new ChoiceBox.Entry { Value = g.Key, Text = g.Value });
         return;
     }
-    foreach (var c in s.Choices) box.Items.Add(new ChoiceBox.Entry { Value = c.Value, Text = L.T(c) });
+    foreach (var c in s.Choices) if (SettingsStore.Offered(c, cfg, root)) box.Items.Add(new ChoiceBox.Entry { Value = c.Value, Text = L.T(c) });
   }
 
   void RefillRefresh() {
@@ -284,6 +299,46 @@ sealed partial class MainWindow {
     return s.Default;
   }
 
+  // "<name>: found in <folder>" / "not found" on each requirement's row.
+  void ShowFileStatus() {
+    foreach (var kv in fileStatus) {
+      string dir = FileRequirements.Found(kv.Key, root, cfg.ToolsRoot);
+      string name = L.Pt ? kv.Key.Pt : kv.Key.En;
+      kv.Value.Text = dir != null ? name + L.T(": encontrados em ", ": found in ") + dir
+                                  : name + L.T(": não encontrados (escolha a pasta que tem os arquivos)", ": not found (select the folder that has the files)");
+      kv.Value.Foreground = Look.B(dir != null ? Look.Text2 : Look.Text3);
+    }
+  }
+
+  // The choices that need files, offered again after a pick (the value kept when it is still offered).
+  void RefillFileChoices() {
+    bool was = loading;
+    loading = true;
+    foreach (var kv in editors)
+      if (kv.Value is ChoiceBox box && kv.Key.Source == null && kv.Key.Choices.Any(c => c.Files != null)) {
+        int keep = box.Selected?.Value ?? kv.Key.Default;
+        FillChoices(kv.Key, box, null, null);
+        box.Select(keep, kv.Key.Default);
+        box.InvalidateVisual();
+      }
+    loading = was;
+  }
+
+  async Task PickFiles(FileRequirement r) {
+    string name = L.Pt ? r.Pt : r.En;
+    string dir = await Pickers.Folder(this, L.T("A pasta com os arquivos de ", "The folder with the files of ") + name, FileRequirements.Found(r, root, cfg.ToolsRoot));
+    if (dir == null) return;
+    if (!FileRequirements.Pick(r, root, dir, out var missing)) {
+      await Dialog.Info(this, name, L.T("Esta pasta não tem todos os arquivos. Faltam:\n", "This folder does not have every file. Missing:\n") +
+                                    string.Join("\n", missing) + "\n\n" + dir);
+      return;
+    }
+    ShowFileStatus();
+    foreach (var kv in rows) kv.Value.IsVisible = SettingsStore.Visible(kv.Key, cfg, root);
+    RefillFileChoices();
+    SettingsStore.WriteFolders(cfg, root);
+  }
+
   void LoadSettings() {
     string ini = IniPath;
     bool ready = ini != null && Directory.Exists(Path.GetDirectoryName(ini));
@@ -295,6 +350,7 @@ sealed partial class MainWindow {
               "You can look at the options now; to save them, install the game first (the settings are kept next to it).");
     saveButton.IsEnabled = ready; defaultsButton.IsEnabled = ready;
     loading = true;
+    ShowFileStatus();
     foreach (var kv in rows) kv.Value.IsVisible = SettingsStore.Visible(kv.Key, cfg, root);
     var plain = ready && cfg.PlainIni ? PlainIni.Read(ini) : null;
     foreach (var s in editors.Keys.OrderBy(k => k.Source == "monitors" ? 0 : 1))
@@ -309,6 +365,7 @@ sealed partial class MainWindow {
     if (ini == null || !Directory.Exists(Path.GetDirectoryName(ini))) return;
     var plain = cfg.PlainIni ? PlainIni.Read(ini) : null;
     foreach (var s in editors.Keys) if (SettingsStore.Visible(s, cfg, root)) SettingsStore.Write(s, GetEditor(s), cfg, root, GameExe, ini, plain);
+    SettingsStore.WriteFolders(cfg, root, ini, plain);
     if (plain != null) PlainIni.Write(ini, plain);
     dirty = false;
     saveState.Text = L.T("Salvo. O jogo usa estas opções na próxima vez que abrir.", "Saved. The game uses these options the next time it starts.");

@@ -189,6 +189,31 @@ writes, `play_sh` = the Play.sh for Linux / macOS), `generic_label` (regex of th
 setup.json `"pc_menu": false` says the game has no in-game F1 menu. If the
 submodule folder is empty (ZIP download), the launcher writes its own copy of these scripts there.
 
+### Settings that need the player's files (`requires_files`)
+
+A settings group, an item or one choice of an item may declare files the player provides (an SDK's DLLs, a mod):
+
+```json
+"requires_files": {
+  "id": "framegen",                      // shared by every setting that names the same id
+  "key": "framegen_dir",                 // ini key the found folder is written to (default "<id>_dir"; "" = not found)
+  "pt": "Arquivos ...", "en": "Files ...",   // the name on the status row
+  "files": ["sl.interposer.dll", "ReShade64.dll|dxgi.dll", "sub/file.txt"],   // all in one folder; "a|b" = either
+  "search": ["%ProgramFiles%/NVIDIA*", "~/Downloads/*/bin/x64", "{port}/game_files", "{repo}/.local/tools/x"]
+}
+```
+
+`launcher/Core/FileRequirements.cs` looks in each search entry and its immediate subfolders (`{port}` the game's
+folder, `{repo}` the recompiler, `~` the home folder, `%NAME%` a variable, `*` / `?` within one folder name; an entry
+with an unknown token or unset variable is skipped). The first folder with every file wins; it is remembered as
+`files_<id>` in `launcher.ini` and checked again on the launcher's start (first use) and whenever the PC settings page
+opens. Until found, the settings that need it are hidden (`SettingsStore.Visible`) and such a choice is not offered
+(`SettingsStore.Offered`). Each group card shows one row per requirement, "<name>: found in <folder>" or "not found",
+with **Select folder...**: a picked folder is kept only when every file is in it (else a message lists the missing
+ones), and the hidden settings appear at once. The folder (or empty) is written to the game's ini under `key` on
+save, on a pick and before each start (`Runner.Play`), for the game's scripts to pass on. Tests:
+`TestRequiresFiles*` in `launcher-tests/Tests.cs`.
+
 ## Build and test
 
 ```sh

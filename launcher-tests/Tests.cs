@@ -779,6 +779,110 @@ static class Tests {
       try { GameInstall.SafePath(bad); throw new Exception("accepted " + bad); } catch (InvalidDataException) { }
     GameInstall.SafePath("PSP_GAME/SYSDIR/EBOOT.BIN");
   }
+
+  // ------------------------------------------------------------------ requires_files
+
+  static GameConfig FilesConfig(string search) => GameConfig.Parse(@"{""ini"": ""pc-settings.ini"", ""ini_format"": ""plain"", ""groups"": [
+    {""pt"": ""Sistema"", ""en"": ""System"", ""items"": [{""key"": ""always"", ""pt"": ""A"", ""en"": ""A"", ""default"": 0}]},
+    {""pt"": ""Extra"", ""en"": ""Extra"", ""requires_files"": {""id"": ""testfiles"", ""key"": ""testfiles_dir"", ""en"": ""Test files"",
+      ""files"": [""one.dll"", ""two.dll|two-alt.dll"", ""sub/three.txt""], ""search"": [" + search + @"]},
+     ""items"": [{""key"": ""extra_on"", ""pt"": ""B"", ""en"": ""B"", ""default"": 0},
+                 {""key"": ""extra_x"", ""pt"": ""C"", ""en"": ""C"", ""default"": 2, ""requires_files"": {""id"": ""other"", ""files"": [""four.dll""], ""search"": []}}]}]}");
+
+  static void ForgetFiles() { FileRequirements.Forget(); Prefs.Set("files_testfiles", ""); Prefs.Set("files_other", ""); }
+
+  static string FilesFolder(string parent, string name, bool complete) {
+    string d = Path.Combine(parent, name);
+    Directory.CreateDirectory(Path.Combine(d, "sub"));
+    File.WriteAllText(Path.Combine(d, "one.dll"), "x");
+    File.WriteAllText(Path.Combine(d, "two-alt.dll"), "x");
+    if (complete) File.WriteAllText(Path.Combine(d, "sub", "three.txt"), "x");
+    return d;
+  }
+
+  static void TestRequiresFilesParse() {
+    var cfg = FilesConfig("");
+    var extra = cfg.Groups[1];
+    Check(cfg.Groups[0].Items[0].Files == null, "a setting without requirement");
+    Equal("testfiles", extra.Items[0].Files?.Id, "an item takes its group's requirement");
+    Equal("other", extra.Items[1].Files?.Id, "an item's own requirement wins");
+    Equal("other_dir", extra.Items[1].Files.Key, "default ini key");
+    Equal(2, extra.Requirements().Count, "two rows on the group's card");
+    Equal(2, cfg.Requirements().Count, "two distinct requirements");
+  }
+
+  static void TestRequiresFilesFoundAndHidden() {
+    ForgetFiles();
+    string port = Temp(), downloads = Temp();
+    FilesFolder(downloads, "sdk-incomplete", false);
+    string sdk = Path.Combine(downloads, "kit-1.2", "bin", "x64");
+    Directory.CreateDirectory(Path.GetDirectoryName(sdk));
+    FilesFolder(Path.GetDirectoryName(sdk), "x64", true);
+    var cfg = FilesConfig(@"""{port}/game_files"", """ + downloads.Replace("\\", "/") + @""", """ + downloads.Replace("\\", "/") + @"/kit-*/bin/x64""");
+    var r = cfg.Groups[1].Files;
+    Equal(Path.GetFullPath(sdk), FileRequirements.Found(r, port, null), "found through a wildcard (an SDK's bin/x64)");
+    Check(SettingsStore.Visible(cfg.Groups[0].Items[0], cfg, port), "a setting without requirement is shown");
+    Check(SettingsStore.Visible(cfg.Groups[1].Items[0], cfg, port), "found: shown");
+    Check(!SettingsStore.Visible(cfg.Groups[1].Items[1], cfg, port), "not found: hidden");
+    Equal(Path.GetFullPath(sdk), Prefs.Text("files_testfiles", ""), "remembered in the launcher's settings");
+    // Written into the ini for the game's scripts.
+    File.WriteAllText(Path.Combine(port, "pc-settings.ini"), "always=0\n");
+    SettingsStore.WriteFolders(cfg, port);
+    var ini = PlainIni.Read(Path.Combine(port, "pc-settings.ini"));
+    Equal(Path.GetFullPath(sdk), ini["testfiles_dir"], "folder key in the ini");
+    Equal("", ini["other_dir"], "empty when not found");
+    // Gone: looked for again, not found, hidden.
+    Directory.Delete(Path.Combine(downloads, "kit-1.2"), true);
+    Check(FileRequirements.Found(r, port, null) == null, "files removed: not found any more");
+    Check(!SettingsStore.Visible(cfg.Groups[1].Items[0], cfg, port), "then hidden");
+    Equal("", Prefs.Text("files_testfiles", ""), "the remembered folder is dropped");
+    // In the game folder (an immediate subfolder of a search entry).
+    FilesFolder(Path.Combine(port, "game_files"), "extras", true);
+    Equal(Path.GetFullPath(Path.Combine(port, "game_files", "extras")), FileRequirements.Refresh(r, port, null), "found in a subfolder of the game folder");
+  }
+
+  static void TestRequiresFilesNotFound() {
+    ForgetFiles();
+    var cfg = FilesConfig(@"""{port}/nothing"", ""%PL_TEST_UNSET_VARIABLE%/x"", ""{repo}/y""");
+    var r = cfg.Groups[1].Files;
+    Check(FileRequirements.Refresh(r, Temp(), null) == null, "nothing anywhere");
+    Check(!SettingsStore.Visible(cfg.Groups[1].Items[0], cfg, null), "hidden without a game folder");
+    Equal(0, FileRequirements.Expand("%PL_TEST_UNSET_VARIABLE%/x", null, null).Count, "an unset variable names no folder");
+    Equal(0, FileRequirements.Expand("{port}/x", null, null).Count, "no game folder: no {port}");
+  }
+
+  static void TestRequiresFilesPick() {
+    ForgetFiles();
+    string port = Temp(), mine = Temp();
+    var cfg = FilesConfig("");
+    var r = cfg.Groups[1].Files;
+    Check(FileRequirements.Refresh(r, port, null) == null, "not found before the pick");
+    string bad = FilesFolder(mine, "bad", false);
+    Check(!FileRequirements.Pick(r, port, bad, out var missing), "an incomplete folder is refused");
+    Equal(1, missing.Count, "one file missing");
+    Equal("sub/three.txt", missing[0], "named");
+    Check(!SettingsStore.Visible(cfg.Groups[1].Items[0], cfg, port), "still hidden");
+    Check(!FileRequirements.Pick(r, port, Path.Combine(mine, "none"), out missing) && missing.Count == 3, "a folder that does not exist");
+    string good = FilesFolder(mine, "good", true);
+    Check(FileRequirements.Pick(r, port, good, out missing), "a complete folder is kept");
+    Check(SettingsStore.Visible(cfg.Groups[1].Items[0], cfg, port), "shown at once");
+    FileRequirements.Forget();
+    Equal(Path.GetFullPath(good), FileRequirements.Found(r, Temp(), null), "the picked folder is remembered (next start, any game)");
+  }
+  static void TestRequiresFilesOnAChoice() {
+    ForgetFiles();
+    string port = Temp(), mine = Temp();
+    var cfg = GameConfig.Parse(@"{""groups"": [{""pt"": ""V"", ""en"": ""V"", ""items"": [{""key"": ""up"", ""pt"": ""U"", ""en"": ""U"", ""default"": 0, ""choices"": [
+      {""v"": 0, ""pt"": ""A"", ""en"": ""A""}, {""v"": 2, ""pt"": ""B"", ""en"": ""B"", ""requires_files"": {""id"": ""other"", ""files"": [""four.dll""], ""search"": []}}]}]}]}");
+    var s = cfg.Groups[0].Items[0];
+    Check(SettingsStore.Visible(s, cfg, port), "the setting itself is shown");
+    Check(SettingsStore.Offered(s.Choices[0], cfg, port), "a plain choice is offered");
+    Check(!SettingsStore.Offered(s.Choices[1], cfg, port), "a choice without its files is not");
+    Equal(1, cfg.Groups[0].Requirements().Count, "its row is on the group's card");
+    File.WriteAllText(Path.Combine(mine, "four.dll"), "x");
+    Check(FileRequirements.Pick(s.Choices[1].Files, port, mine, out _), "picked");
+    Check(SettingsStore.Offered(s.Choices[1], cfg, port), "then offered");
+  }
 }
 
 }
