@@ -58,6 +58,21 @@ status bar.
   (`wheel_<name>.<GUID>` in input.ini, read by `port_input` over the general `wheel_*`; `wheel_linearity` is the
   steering curve). `PORT_PAD_DEMO=1` makes up controllers that move by themselves (`--shot-tab 8`,
   `PORT_PAD_DEMO_SELECT=<id>`), to see the pictures without any.
+- **Audio interface** (Controllers page, Windows; `launcher/Core/AsioDrivers.cs`): a USB audio interface with
+  instrument and microphone inputs, used the way [rs_asio](https://github.com/mdias/rs_asio) gives Rocksmith one. The
+  page lists the ASIO drivers (`HKLM\SOFTWARE\ASIO`, both widths), opens the chosen one for a moment to read its
+  channel names, rate and buffer sizes (and its maker's panel), and writes `[asio]` in input.ini: `driver`,
+  `instrument1`, `instrument2`, `mic` (1-based input channels, 0 none), `output` and `output_channel` (the game's
+  sound through the interface), `buffer`, `rate`. In the game `port_input` (`input/port_input.h`, "audio interfaces")
+  is the ASIO host: `port_input_asio_start` opens the driver on a thread of its own (IASIO declared from its layout, no
+  ASIO SDK; thiscall on 32-bit through `__fastcall`), each buffer switch fills a ring per input and empties the
+  output's; the runtime reads `port_input_asio_read(source, out, frames, rate)` and writes
+  `port_input_asio_write` / `_write_s16` (resampled to the interface's rate), or lets the driver pull its sound
+  (`port_input_asio_pull_s16`); `port_input_asio_queued` / `_played` keep its pacing. In use today: the game's sound
+  in xboxrecomp (`src/apu/apu_xaudio2.c`) and PS2Recomp (the SPU2 stream in `ps2_runtime.cpp`); the inputs wait for
+  the consoles' instrument and microphone devices. `PORT_ASIO_DEMO=1` makes up two interfaces (`PORT_ASIO_DEMO_SCROLL=1`
+  with `--shot-tab 8` shows the card); `input/port_input_asio_test.c` (built with `PORT_INPUT_TESTING`) runs the
+  host against a driver of its own, or with a driver's name against a real interface.
 - **Pages** (`launcher/Pages.cs`, `launcher-avalonia/Pages.cs`): Recompilers, Game folders, Controllers, a game's PC settings and dependencies open
   inside the main window in place of the library, with a back arrow (and Esc); patches and cheats are still a window.
 - **Logo** (`launcher/Logo.cs`): drawn in vectors; `Launcher.exe --logo <folder>` writes `port-launcher.png` (copied to

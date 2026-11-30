@@ -707,6 +707,31 @@ static class Tests {
     Equal(Palettes.System, Palettes.Saved(), "back to the system");
   }
 
+  // [asio]: a game's own value over the general one, key by key (as port_input_asio_start reads them).
+  static void TestAsioSettings() {
+    string game = Temp();
+    AsioSettings.Put("driver", "Focusrite USB ASIO", null);
+    AsioSettings.Put("buffer", 128, null);
+    AsioSettings.Put("buffer", 64, game);
+    Equal("Focusrite USB ASIO", AsioSettings.Get("driver", game, ""), "the general driver in a game");
+    Equal(64, AsioSettings.GetInt("buffer", game, 0), "the game's own buffer");
+    Equal(128, AsioSettings.GetInt("buffer", null, 0), "the general buffer");
+    Equal("", AsioSettings.Own("driver", game), "the game has no driver of its own");
+    AsioSettings.Put("driver", "none", game);
+    Equal("none", AsioSettings.Get("driver", game, ""), "none in this game");
+    AsioSettings.Put("driver", "", null);
+  }
+
+  static void TestAsioBufferSizes() {
+    var pow2 = new AsioDrivers.Info { MinBuffer = 32, MaxBuffer = 512, PreferredBuffer = 128, Granularity = -1 };
+    Equal("32 64 128 256 512", string.Join(" ", AsioDrivers.BufferSizes(pow2)), "powers of two");
+    var step = new AsioDrivers.Info { MinBuffer = 16, MaxBuffer = 256, PreferredBuffer = 144, Granularity = 16 };
+    Equal("16 32 48 64 96 128 144 192 256", string.Join(" ", AsioDrivers.BufferSizes(step)), "steps of 16, with the preferred");
+    var one = new AsioDrivers.Info { MinBuffer = 256, MaxBuffer = 256, PreferredBuffer = 256, Granularity = 0 };
+    Equal("256", string.Join(" ", AsioDrivers.BufferSizes(one)), "a single size");
+    Equal(0, AsioDrivers.BufferSizes(null).Count, "nothing read");
+  }
+
   static void TestWorkersChoice() {
     Equal("1 2 3 4 5 6 7 8 10 12 14 16 20 24", string.Join(" ", Workers.Choices(24)), "counts offered on 24 cores");
     Equal("1 2 3 4 5 6", string.Join(" ", Workers.Choices(6)), "six cores");

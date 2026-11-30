@@ -6,6 +6,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -199,6 +200,180 @@ sealed partial class MainForm {
             "Speakers, headphones or TV. When it is not connected as the game starts, the game uses the system default."));
     AudioChoice("input", true, L.T("Microfone", "Microphone"),
         L.T("Nos jogos que usam microfone.", "In games that use a microphone."));
+
+    // Audio interface: instruments and microphones through the interface's ASIO driver (port_input_asio_*) ----------
+    NewCard(L.T("Placa de áudio · instrumentos e microfone", "Audio interface · instruments and microphone"));
+    var asioCard = card;
+    card.Controls.Add(Words(L.T(
+        "Para guitarra, baixo, teclado ou microfone ligados numa placa de áudio (Focusrite, Behringer, PreSonus, " +
+        "Steinberg, M-Audio, Real Tone Cable com ASIO4ALL...). O jogo abre a placa pelo driver ASIO dela, com pouco " +
+        "atraso, cada instrumento na sua entrada, e o som do jogo sai pela própria placa.",
+        "For a guitar, bass, keyboard or microphone plugged into an audio interface (Focusrite, Behringer, PreSonus, " +
+        "Steinberg, M-Audio, a Real Tone Cable with ASIO4ALL...). The game opens the interface through its ASIO driver, " +
+        "with little delay, each instrument on its own input, and the game's sound comes out of the interface itself."),
+        Theme.UI(9f), Theme.Text3, new Padding(0, 2, 0, 6)));
+    var asioDrivers = AsioDrivers.List();
+    AsioDrivers.Info asioInfo = null;
+    int asioProbe = 0;   // the probe whose answer is wanted (a newer choice wins)
+    var asioBox = new ChoiceBox { Width = 360 };
+    var asioState = Words("", Theme.UI(9f), Theme.Text3, new Padding(0, 0, 0, 6));
+    var asioPanel = new FlatButton(L.T("Abrir o painel da placa", "Open the interface's panel"), ButtonKind.Secondary, 360, 32);
+    var asioRows = new List<Control>();
+    var asioChannel = new Dictionary<string, ChoiceBox>();
+    var asioOut = new ToggleSwitch { Width = 360, OnText = L.T("Pela placa", "Through the interface"), OffText = L.T("Pela saída de som acima", "Through the sound output above") };
+    var asioPair = new ChoiceBox { Width = 360 };
+    var asioBuffer = new ChoiceBox { Width = 360 };
+    AsioDrivers.Driver AsioDriver() {
+      string name = AsioSettings.Get("driver", scopeDir, "");
+      return asioDrivers.FirstOrDefault(d => string.Equals(d.Name, name, StringComparison.OrdinalIgnoreCase));
+    }
+    string Ms(int samples, int rate) => (samples * 1000.0 / Math.Max(rate, 1)).ToString("0.0", CultureInfo.CurrentCulture) + " ms";
+    void FillAsioChannels() {
+      bool was = loading;
+      loading = true;
+      var d = AsioDriver();
+      foreach (var r in asioRows) r.Visible = d != null;
+      if (d == null) {
+        string name = AsioSettings.Get("driver", scopeDir, "");
+        asioState.Text = name.Length > 0 && !name.Equals("none", StringComparison.OrdinalIgnoreCase)
+            ? L.T("A placa \"" + name + "\" não está instalada neste PC.", "The interface \"" + name + "\" is not installed on this PC.")
+            : asioDrivers.Count == 0
+            ? L.T("Nenhum driver ASIO instalado. Instale o driver da sua placa (no site do fabricante) ou o ASIO4ALL.",
+                  "No ASIO driver installed. Install your interface's driver (from its maker's site) or ASIO4ALL.")
+            : L.T("Os jogos usam a saída de som e o microfone escolhidos acima.", "Games use the sound output and microphone chosen above.");
+        asioState.ForeColor = Theme.Text3;
+        loading = was;
+        return;
+      }
+      var info = asioInfo;
+      bool read = info != null && info.Error == null;
+      int rate = read && info.Rate > 0 ? info.Rate : 48000;
+      if (info == null) { asioState.Text = L.T("Lendo a placa...", "Reading the interface..."); asioState.ForeColor = Theme.Text3; }
+      else if (read) {
+        asioState.Text = string.Format(L.T("{0} Hz · {1} entradas · {2} saídas · buffer do driver: {3} amostras ({4})",
+                                           "{0} Hz · {1} inputs · {2} outputs · driver buffer: {3} samples ({4})"),
+            rate, info.Inputs.Count, info.Outputs.Count, info.PreferredBuffer, Ms(info.PreferredBuffer, rate));
+        asioState.ForeColor = Theme.Text2;
+      } else {
+        asioState.Text = info.Error == "32-bit"
+            ? L.T("Este driver é só de 32 bits: vale nos jogos de 32 bits; os canais aparecem por número.", "This driver is 32-bit only: it works in 32-bit games; channels are shown by number.")
+            : info.Error == "timeout" || info.Error.StartsWith("init")
+            ? L.T("A placa não abriu (desligada, ou outro programa está usando). Os canais aparecem por número.", "The interface did not open (it is off, or another program is using it). Channels are shown by number.")
+            : L.T("Não foi possível ler a placa; os canais aparecem por número.", "Could not read the interface; channels are shown by number.");
+        asioState.ForeColor = Theme.Warn;
+      }
+      var ins = read ? info.Inputs : Enumerable.Repeat("", 8).ToList();
+      var outs = read ? info.Outputs : Enumerable.Repeat("", 8).ToList();
+      foreach (var kv in asioChannel) {
+        var box = kv.Value;
+        int chosen = AsioSettings.GetInt(kv.Key, scopeDir, kv.Key == "instrument1" ? 1 : 0);
+        box.Items.Clear();
+        box.Items.Add(new ChoiceBox.Entry { Value = 0, Text = L.T("Nenhuma", "None") });
+        for (int c = 0; c < Math.Max(ins.Count, chosen); ++c)
+          box.Items.Add(new ChoiceBox.Entry { Value = c + 1, Text = L.T("Entrada ", "Input ") + (c + 1) +
+              (c >= ins.Count ? L.T("  (não existe nesta placa)", "  (not on this interface)") : ins[c].Length > 0 ? "  ·  " + ins[c] : "") });
+        box.Select(chosen, 0);
+        box.Invalidate();
+      }
+      asioOut.Checked = AsioSettings.GetInt("output", scopeDir, 1) != 0;
+      asioPair.Items.Clear();
+      for (int c = 0; c == 0 || c + 1 < outs.Count; c += 2) {
+        string names = c + 1 < outs.Count && outs[c].Length > 0 ? "  ·  " + outs[c] + " / " + outs[c + 1] : "";
+        asioPair.Items.Add(new ChoiceBox.Entry { Value = c + 1, Text = L.T("Saídas ", "Outputs ") + (c + 1) + "-" + (c + 2) + names });
+      }
+      asioPair.Select(AsioSettings.GetInt("output_channel", scopeDir, 1), 1);
+      asioPair.Enabled = asioOut.Checked;
+      asioPair.Invalidate();
+      int buffer = AsioSettings.GetInt("buffer", scopeDir, 0);
+      asioBuffer.Items.Clear();
+      asioBuffer.Items.Add(new ChoiceBox.Entry { Value = 0, Text = L.T("O do driver", "The driver's") +
+          (read && info.PreferredBuffer > 0 ? "  (" + info.PreferredBuffer + " · " + Ms(info.PreferredBuffer, rate) + ")" : "") });
+      var sizes = AsioDrivers.BufferSizes(read ? info : null);
+      if (sizes.Count == 0) sizes.AddRange(new[] { 64, 128, 256, 512 });
+      if (buffer > 0 && !sizes.Contains(buffer)) { sizes.Add(buffer); sizes.Sort(); }
+      foreach (int s in sizes)
+        asioBuffer.Items.Add(new ChoiceBox.Entry { Value = s, Text = s + L.T(" amostras  ·  ", " samples  ·  ") + Ms(s, rate) });
+      asioBuffer.Select(buffer, 0);
+      asioBuffer.Invalidate();
+      loading = was;
+    }
+    void ProbeAsio() {
+      asioInfo = null;
+      var d = AsioDriver();
+      FillAsioChannels();
+      if (d == null) return;
+      int ticket = ++asioProbe;
+      Task.Run(() => AsioDrivers.Probe(d)).ContinueWith(t => {
+        if (content.IsDisposed) return;
+        try {
+          BeginInvoke(new Action(() => {
+            if (content.IsDisposed || ticket != asioProbe) return;
+            asioInfo = t.Result;
+            FillAsioChannels();
+          }));
+        } catch (Exception) { }
+      });
+    }
+    void LoadAsio() {
+      bool was = loading;
+      loading = true;
+      string own = AsioSettings.Own("driver", scopeDir);
+      asioBox.Items.Clear();
+      if (scopeDir != null) asioBox.Items.Add(new ChoiceBox.Entry { Value = -1, Text = L.T("Igual à de todos os jogos", "Same as every game") });
+      asioBox.Items.Add(new ChoiceBox.Entry { Value = 0, Text = L.T("Nenhuma: saída de som e microfone acima", "None: the sound output and microphone above") });
+      for (int i = 0; i < asioDrivers.Count; ++i)
+        asioBox.Items.Add(new ChoiceBox.Entry { Value = i + 1, Text = asioDrivers[i].Name + (asioDrivers[i].Has64 ? "" : L.T("  (só 32 bits)", "  (32-bit only)")) });
+      int at = asioDrivers.FindIndex(d => string.Equals(d.Name, own, StringComparison.OrdinalIgnoreCase));
+      if (at < 0 && own.Length > 0 && !own.Equals("none", StringComparison.OrdinalIgnoreCase)) {
+        asioBox.Items.Add(new ChoiceBox.Entry { Value = 1000, Text = own + L.T("  (não instalada)", "  (not installed)") });
+        asioBox.Select(1000, 0);
+      } else asioBox.Select(at >= 0 ? at + 1 : own.Length == 0 && scopeDir != null ? -1 : 0, 0);
+      asioBox.Invalidate();
+      loading = was;
+      ProbeAsio();
+    }
+    asioBox.SelectedIndexChanged += (o, e) => {
+      if (loading || asioBox.Selected == null || asioBox.Selected.Value == 1000) return;
+      int v = asioBox.Selected.Value;
+      AsioSettings.Put("driver", v == -1 ? "" : v == 0 ? (scopeDir != null ? "none" : "") : asioDrivers[v - 1].Name, scopeDir);
+      ProbeAsio();
+    };
+    asioPanel.Click += (o, e) => {
+      var d = AsioDriver();
+      if (d == null) return;
+      asioPanel.Enabled = false;
+      Task.Run(() => AsioDrivers.ControlPanel(d)).ContinueWith(t => {
+        try { BeginInvoke(new Action(() => { if (content.IsDisposed) return; asioPanel.Enabled = true; ProbeAsio(); })); } catch (Exception) { }
+      });
+    };
+    loaders.Add(LoadAsio);
+    AddRow(L.T("Placa de áudio", "Audio interface"),
+        L.T("Pelo driver ASIO da placa.", "Through the interface's ASIO driver."), asioBox);
+    card.Controls.Add(asioState);
+    void AsioRow(string title, string help, Control editor) => asioRows.Add(AddRow(title, help, editor));
+    void AsioChannelRow(string key, string title, string help) {
+      var box = new ChoiceBox { Width = 360 };
+      box.SelectedIndexChanged += (o, e) => { if (!loading && box.Selected != null) AsioSettings.Put(key, box.Selected.Value, scopeDir); };
+      asioChannel[key] = box;
+      AsioRow(title, help, box);
+    }
+    AsioChannelRow("instrument1", L.T("Instrumento 1", "Instrument 1"),
+        L.T("A entrada onde está a guitarra, o baixo ou o teclado (a de instrumento: \"Inst\" ou \"Hi-Z\").",
+            "The input the guitar, bass or keyboard is plugged into (the instrument one: \"Inst\" or \"Hi-Z\")."));
+    AsioChannelRow("instrument2", L.T("Instrumento 2", "Instrument 2"),
+        L.T("Um segundo instrumento, nos jogos para dois.", "A second instrument, in games for two."));
+    AsioChannelRow("mic", L.T("Microfone", "Microphone"),
+        L.T("A entrada do microfone na placa, no lugar do microfone acima.", "The microphone's input on the interface, instead of the microphone above."));
+    asioOut.CheckedChanged += (o, e) => { if (loading) return; AsioSettings.Put("output", asioOut.Checked ? 1 : 0, scopeDir); asioPair.Enabled = asioOut.Checked; };
+    AsioRow(L.T("Som do jogo", "Game sound"),
+        L.T("Pela placa: no fone ou nos monitores ligados nela, junto com o instrumento.", "Through the interface: in the headphones or monitors plugged into it, with the instrument."), asioOut);
+    asioPair.SelectedIndexChanged += (o, e) => { if (!loading && asioPair.Selected != null) AsioSettings.Put("output_channel", asioPair.Selected.Value, scopeDir); };
+    AsioRow(L.T("Saídas da placa", "Interface outputs"), null, asioPair);
+    asioBuffer.SelectedIndexChanged += (o, e) => { if (!loading && asioBuffer.Selected != null) AsioSettings.Put("buffer", asioBuffer.Selected.Value, scopeDir); };
+    AsioRow(L.T("Buffer", "Buffer"),
+        L.T("Menor: o instrumento soa mais rápido. Se estalar, aumente.", "Smaller: the instrument is heard sooner. If it crackles, make it larger."), asioBuffer);
+    AsioRow(L.T("Ajustes da placa", "Interface settings"),
+        L.T("O painel do fabricante: ganho, monitoração direta, buffer.", "The maker's panel: gain, direct monitoring, buffer."), asioPanel);
 
     // Live reading ------------------------------------------------------------------------------------------------
     var lives = new Dictionary<int, Sdl.Live>();
@@ -595,6 +770,12 @@ sealed partial class MainForm {
     scope.SelectedIndex = 0;
     loading = false;
     LoadScope();
+    // Test aid (PORT_ASIO_DEMO=1 with PORT_ASIO_DEMO_SCROLL): the audio interface card in view.
+    if (Environment.GetEnvironmentVariable("PORT_ASIO_DEMO_SCROLL") != null) {
+      var later = new Timer { Interval = 1500 };
+      later.Tick += (o, e) => { later.Dispose(); if (!content.IsDisposed) ((ScrollableControl)stack.Parent).AutoScrollPosition = new Point(0, asioCard.Parent.Top - 10); };
+      later.Start();
+    }
     Task.Run(() => Sdl.Start()).ContinueWith(t => {
       if (content.IsDisposed) return;
       try {
