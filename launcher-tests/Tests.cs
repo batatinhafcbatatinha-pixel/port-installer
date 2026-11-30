@@ -466,8 +466,8 @@ static class Tests {
     int n = 33 + name.Length; if (n % 2 == 1) ++n;
     var r = new byte[n];
     r[0] = (byte)n;
-    BitConverter.GetBytes(lba).CopyTo(r, 2); BitConverter.GetBytes(lba).Reverse().ToArray().CopyTo(r, 6);
-    BitConverter.GetBytes(size).CopyTo(r, 10); BitConverter.GetBytes(size).Reverse().ToArray().CopyTo(r, 14);
+    BitConverter.GetBytes(lba).CopyTo(r, 2); Enumerable.Reverse(BitConverter.GetBytes(lba)).ToArray().CopyTo(r, 6);
+    BitConverter.GetBytes(size).CopyTo(r, 10); Enumerable.Reverse(BitConverter.GetBytes(size)).ToArray().CopyTo(r, 14);
     r[25] = flags; r[28] = 1; r[32] = (byte)name.Length;
     name.CopyTo(r, 33);
     return r;
@@ -478,8 +478,8 @@ static class Tests {
     const int S = 2048;
     var pvd = new byte[S];
     pvd[0] = 1; System.Text.Encoding.ASCII.GetBytes("CD001").CopyTo(pvd, 1); pvd[6] = 1;
-    BitConverter.GetBytes(sectors).CopyTo(pvd, 80); BitConverter.GetBytes(sectors).Reverse().ToArray().CopyTo(pvd, 84);
-    BitConverter.GetBytes((ushort)S).CopyTo(pvd, 128); BitConverter.GetBytes((ushort)S).Reverse().ToArray().CopyTo(pvd, 130);
+    BitConverter.GetBytes(sectors).CopyTo(pvd, 80); Enumerable.Reverse(BitConverter.GetBytes(sectors)).ToArray().CopyTo(pvd, 84);
+    BitConverter.GetBytes((ushort)S).CopyTo(pvd, 128); Enumerable.Reverse(BitConverter.GetBytes((ushort)S)).ToArray().CopyTo(pvd, 130);
     IsoRecord(17, S, 2, new byte[] { 0 }).CopyTo(pvd, 156);
     pvd.CopyTo(img, (baseSector + 16) * S);
     var dir = new List<byte>();
