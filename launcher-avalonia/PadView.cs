@@ -119,10 +119,10 @@ sealed class PadView : Control {
     using (g.PushTransform(Matrix.CreateScale(k, k) * Matrix.CreateTranslation(ox, oy))) {
       var s = Pad.Style;
       if (s == PadStyle.Wheel) DrawWheel();
-      else if (s == PadStyle.Joystick) DrawRaw();
+      else if (s == PadStyle.Joystick) { if (Mini) DrawXboxLike(PadStyle.Xbox360); else DrawRaw(); }   // see the Windows PadView
       else if (Pads.PlayStation(s)) DrawPlayStation(s);
       else if (s == PadStyle.JoyCon) DrawJoyCon();
-      else DrawXboxLike(s);
+      else DrawXboxLike(s == PadStyle.Standard ? PadStyle.Xbox360 : s);
     }
     if (!Mini && hover != null) {
       string name = PartName(hover, Pad);

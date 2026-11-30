@@ -135,14 +135,14 @@ sealed partial class MainForm {
 
   void UpdateDepButtons() {
     if (depsAllButton == null || depsAllButton.IsDisposed) return;
-    bool busy = Busy;
+    bool busy = Building || IsPlaying(Current);
     foreach (var b in depButtons) b.Enabled = !busy && root != null;
     depsAllButton.Enabled = !busy && deps.Any(d => d.Ok == false);
     depsRecheckButton.Enabled = !busy && !depsChecking;
   }
 
   void InstallDep(Dep d) {
-    if (Busy || root == null || Lib && WaitForRecomp(recomp)) return;
+    if (Building || IsPlaying(Current) || root == null || Lib && WaitForRecomp(recomp)) return;
     if (d.Only == null) { Install(Current?.Disc); return; }
     StartJob("dep:" + d.Only, d.Name + "  ·  " + cfg.Game, L.T("Preparando...", "Starting..."));
     RunSetup(d.Only);

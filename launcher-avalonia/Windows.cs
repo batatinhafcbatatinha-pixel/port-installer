@@ -340,7 +340,7 @@ sealed partial class MainWindow {
     void Act(Action a) { if (page?.Key == "deps") LeavePage(); Dispatcher.UIThread.Post(a); }
 
     void UpdateButtons() {
-      bool busy = Busy;
+      bool busy = Building || IsPlaying(Current);
       foreach (var b in buttons) b.IsEnabled = !busy && root != null;
       all.IsEnabled = !busy && deps.Any(d => d.Ok == false);
       recheck.IsEnabled = !busy && !checking;
@@ -438,7 +438,7 @@ sealed partial class MainWindow {
   }
 
   async void InstallDep(Dep d) {
-    if (Busy || root == null || Lib && await WaitForRecomp(recomp)) return;
+    if (Building || IsPlaying(Current) || root == null || Lib && await WaitForRecomp(recomp)) return;
     if (d.Only == null) { Install(Current?.Disc); return; }
     StartJob("dep:" + d.Only, d.Name + "  ·  " + cfg.Game, L.T("Preparando...", "Starting..."));
     RunSetup(d.Only);
@@ -448,7 +448,7 @@ sealed partial class MainWindow {
 
   async void ShowPatches(PatchKind kind) {
     var e = Current;
-    if (!Lib || e == null || e.Game == null || e.Recomp == null || Busy || await WaitForRecomp(e.Recomp)) return;
+    if (!Lib || e == null || e.Game == null || e.Recomp == null || Building || IsPlaying(e) || await WaitForRecomp(e.Recomp)) return;
     var d = new PatchesWindow(kind, PatchChoices.GameOf(e), e.Game.Dir, e.Recomp.Name);
     await d.ShowDialog(this);
     if (d.Applied && e.Console == "ps2") RunHotpatch(e);
@@ -458,18 +458,19 @@ sealed partial class MainWindow {
     var psi = PatchChoices.Hotpatch(e);
     if (psi == null) { AppendLog("hotpatch: " + Path.Combine(e.Recomp.Root, "tools", "ps2port", "ps2port.py") + " missing"); return; }
     StartJob("patches:" + e.Key, L.T("Patches  ·  ", "Patches  ·  ") + e.Name, L.T("Aplicando patches e cheats (só as funções alteradas são recompiladas)...", "Applying patches and cheats (only the changed functions are recompiled)..."));
+    build = new BuildJob { Key = e.Key, Root = e.Dir, Cfg = e.Recomp.ConfigFor(e.Game), Recomp = e.Recomp, Game = e.Game };
     var p = new Process { StartInfo = psi, EnableRaisingEvents = true };
     p.OutputDataReceived += (s, a) => AppendLog(a.Data);
     p.ErrorDataReceived += (s, a) => AppendLog(a.Data);
     p.Exited += (s, a) => Dispatcher.UIThread.Post(() => {
-      running = null;
+      build = null;
+      buildProc = null;
       EndJob(p.ExitCode == 0, p.ExitCode == 0 ? L.T("Patches e cheats prontos: valem na próxima vez que o jogo abrir.", "Patches and cheats ready: they apply the next time the game starts.")
                                               : L.T("Os patches não foram aplicados. Veja o log.", "The patches were not applied. See the log."));
       RefreshStatus();
     });
-    running = p;
-    runningSetup = false;
-    try { p.Start(); p.BeginOutputReadLine(); p.BeginErrorReadLine(); } catch (Exception ex) { running = null; AppendLog(ex.Message); EndJob(false, ex.Message); }
+    buildProc = p;
+    try { p.Start(); p.BeginOutputReadLine(); p.BeginErrorReadLine(); } catch (Exception ex) { build = null; buildProc = null; AppendLog(ex.Message); EndJob(false, ex.Message); }
     RefreshStatus();
   }
 }

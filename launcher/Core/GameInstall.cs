@@ -140,8 +140,10 @@ static class GameInstall {
           throw new InvalidDataException(L.T("Extensão ISO9660 inválida/intercalada", "Invalid/interleaved ISO9660 extent"));
         return (sec + d[1], cnt, d[25], d.Skip(33).Take(d[32]).ToArray());
       }
-      void Walk(byte[] raw, string prefix, int depth) {
+      // baseSector: where the volume starts (0; the second layer's own volume on a dual-layer DVD, see below).
+      void Walk(byte[] raw, string prefix, int depth, long baseSector) {
         var (sector, count, _, _) = Record(raw);
+        sector += baseSector;
         Guard(sector, count, depth);
         var data = Read(sector * Sector, count);
         int offset = 0;
@@ -160,14 +162,14 @@ static class GameInstall {
           string path = prefix + name;
           if ((flags & 2) != 0) {
             if (continuation != null) throw new InvalidDataException(L.T("Multiextensão incompleta", "Incomplete multi-extent file"));
-            Walk(rec, path + "/", depth + 1);
+            Walk(rec, path + "/", depth + 1, baseSector);
           } else {
             if (continuation != null && continuation.Path != path) throw new InvalidDataException(L.T("Multiextensão fora de ordem", "Multi-extent file out of order"));
             if (continuation != null) {
               continuation.Size += length;
-              continuation.Extents.Add((start * Sector, length));
+              continuation.Extents.Add(((baseSector + start) * Sector, length));
             } else {
-              Add(path, length, new List<(long, long)> { (start * Sector, length) });
+              Add(path, length, new List<(long, long)> { ((baseSector + start) * Sector, length) });
               continuation = entries[entries.Count - 1];
             }
             if ((flags & 0x80) == 0) continuation = null;
@@ -177,7 +179,21 @@ static class GameInstall {
       }
       var root = new byte[pvd[156]];
       Array.Copy(pvd, 156, root, 0, root.Length);
-      Walk(root, "", 0);
+      Walk(root, "", 0, 0);
+      // A dual-layer PS2 DVD (Gran Turismo 4, ...): the second layer is a volume of its own, its descriptor in the
+      // first sector after the first layer's volume and its sectors counted from 16 before that. Its files join the list.
+      if ((long)(volume + 1) * Sector <= size) {
+        var pvd2 = Read((long)volume * Sector, Sector);
+        if (pvd2[0] == 1 && Encoding.ASCII.GetString(pvd2, 1, 5) == "CD001" && pvd2[6] == 1 && U16(pvd2, 128) == Sector) {
+          long layer = (long)volume - 16;
+          uint volume2 = U32(pvd2, 80);
+          if (volume2 != U32Be(pvd2, 84) || (layer + volume2) * Sector > size)
+            throw new InvalidDataException(L.T("Segunda camada ISO9660 truncada ou tamanho inválido", "Truncated second ISO9660 layer or invalid size"));
+          var root2 = new byte[pvd2[156]];
+          Array.Copy(pvd2, 156, root2, 0, root2.Length);
+          Walk(root2, "", 0, layer);
+        }
+      }
     } else if (filesystem == "stfs") {
       StfsInventory(Read, Add);
     } else {

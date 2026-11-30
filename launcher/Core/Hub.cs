@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 
 namespace PortLauncher {
@@ -210,6 +211,8 @@ static class DiscScanner {
   // (path, is a folder): .iso files, and folders that hold an extracted disc (not looked into further).
   static IEnumerable<KeyValuePair<string, bool>> Candidates(string root, CancellationToken cancel) {
     if (Directory.Exists(root) && IsExtractedDisc(root)) { yield return new KeyValuePair<string, bool>(root, true); yield break; }
+    string rootPackage = ArcadeFolder(root);
+    if (rootPackage != null) { yield return new KeyValuePair<string, bool>(rootPackage, true); yield break; }
     if (File.Exists(root) && root.EndsWith(".iso", StringComparison.OrdinalIgnoreCase)) { yield return new KeyValuePair<string, bool>(root, false); yield break; }
     if (!Directory.Exists(root)) yield break;
     var pending = new Stack<KeyValuePair<string, int>>();
@@ -219,6 +222,8 @@ static class DiscScanner {
       var item = pending.Pop();
       string dir = item.Key;
       if (item.Value > 0 && IsExtractedDisc(dir)) { yield return new KeyValuePair<string, bool>(dir, true); continue; }
+      string package = item.Value > 0 ? ArcadeFolder(dir) : null;
+      if (package != null) { yield return new KeyValuePair<string, bool>(package, true); continue; }
       string[] files = null, dirs = null;
       try { files = Directory.GetFiles(dir, "*.iso"); dirs = Directory.GetDirectories(dir); } catch (Exception) { }
       if (files != null)
@@ -234,6 +239,21 @@ static class DiscScanner {
         pending.Push(new KeyValuePair<string, int>(d, item.Value + 1));
       }
     }
+  }
+
+  // An Xbox Live Arcade game kept as the console keeps it: <title id>\000D0000\<package>. Given the title id folder or
+  // its 000D0000 folder, returns the 000D0000 folder (one path per game, and the arcade package rather than a title
+  // update next to it); else null.
+  static readonly Regex TitleId = new Regex("^[0-9A-Fa-f]{8}$");
+  public static string ArcadeFolder(string dir) {
+    try {
+      if (!Directory.Exists(dir)) return null;
+      dir = Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar);
+      string name = Path.GetFileName(dir);
+      if (!TitleId.IsMatch(name)) return null;
+      string arcade = string.Equals(name, "000D0000", StringComparison.OrdinalIgnoreCase) ? dir : Path.Combine(dir, "000D0000");
+      return Directory.Exists(arcade) && GameInstall.StfsPackage(arcade) != null ? arcade : null;
+    } catch (Exception) { return null; }
   }
 
   public static bool IsExtractedDisc(string dir) =>

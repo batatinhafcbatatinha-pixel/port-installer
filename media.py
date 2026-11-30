@@ -236,8 +236,9 @@ def inventory(stream, size, filesystem):
                 raise ValueError('Extensão ISO9660 inválida/intercalada')
             return sector + data[1], count, data[25], data[33:33+data[32]]
 
-        def walk(raw, prefix='', depth=0):
+        def walk(raw, prefix='', depth=0, base=0):
             sector, count, _, _ = record(raw)
+            sector += base
             directory_guard(sector, count, depth)
             data = read(sector * SECTOR, count)
             offset, continuation = 0, None
@@ -257,21 +258,31 @@ def inventory(stream, size, filesystem):
                 if flags & 2:
                     if continuation:
                         raise ValueError('Multiextensão incompleta')
-                    walk(raw, path + '/', depth + 1)
+                    walk(raw, path + '/', depth + 1, base)
                 else:
                     if continuation and continuation.path != path:
                         raise ValueError('Multiextensão fora de ordem')
                     if continuation:
                         continuation.size += length
-                        continuation.extents.append((start * SECTOR, length))
+                        continuation.extents.append(((base + start) * SECTOR, length))
                     else:
-                        add(path, length, [(start * SECTOR, length)])
+                        add(path, length, [((base + start) * SECTOR, length)])
                         continuation = entries[-1]
                     if not flags & 0x80:
                         continuation = None
             if continuation:
                 raise ValueError('Multiextensão incompleta')
         walk(pvd[156:156+pvd[156]])
+        # A dual-layer PS2 DVD (Gran Turismo 4, ...): the second layer is a volume of its own, its descriptor in the
+        # first sector after the first layer's volume and its sectors counted from 16 before that.
+        if (volume_sectors + 1) * SECTOR <= size:
+            pvd2 = read(volume_sectors * SECTOR, SECTOR)
+            if pvd2[:7] == b'\x01CD001\x01' and struct.unpack_from('<H', pvd2, 128)[0] == SECTOR:
+                layer = volume_sectors - 16
+                volume2 = struct.unpack_from('<I', pvd2, 80)[0]
+                if volume2 != struct.unpack_from('>I', pvd2, 84)[0] or (layer + volume2) * SECTOR > size:
+                    raise ValueError('Segunda camada ISO9660 truncada ou tamanho inválido')
+                walk(pvd2[156:156+pvd2[156]], base=layer)
     elif filesystem == 'stfs':
         stfs_inventory(read, add, size)
     else:

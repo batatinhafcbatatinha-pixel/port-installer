@@ -445,6 +445,122 @@ static class Tests {
     Check(GameInstall.GameOk(root, json), "game files in place");
   }
 
+  // The scan finds an arcade game by its title id folder or its 000D0000 folder (the same path for both), and the
+  // library names it after the package.
+  static void TestArcadeFolder() {
+    string src = Temp();
+    string title = Path.Combine(src, "584100FF"), dir = Path.Combine(title, "000D0000");
+    Directory.CreateDirectory(dir);
+    File.WriteAllBytes(Path.Combine(dir, "ABCDEF0123"), Stfs(out _, out _));
+    Equal(dir, DiscScanner.ArcadeFolder(title), "the title id folder");
+    Equal(dir, DiscScanner.ArcadeFolder(dir), "the content folder itself");
+    Equal(null, DiscScanner.ArcadeFolder(src), "a folder that is not a title id");
+    string other = Path.Combine(src, "58410000", "000D0000");
+    Directory.CreateDirectory(other);
+    File.WriteAllText(Path.Combine(other, "README"), "not a package");
+    Equal(null, DiscScanner.ArcadeFolder(Path.GetDirectoryName(other)), "a title id folder without a package");
+  }
+
+  // One ISO9660 directory record.
+  static byte[] IsoRecord(uint lba, uint size, byte flags, byte[] name) {
+    int n = 33 + name.Length; if (n % 2 == 1) ++n;
+    var r = new byte[n];
+    r[0] = (byte)n;
+    BitConverter.GetBytes(lba).CopyTo(r, 2); BitConverter.GetBytes(lba).Reverse().ToArray().CopyTo(r, 6);
+    BitConverter.GetBytes(size).CopyTo(r, 10); BitConverter.GetBytes(size).Reverse().ToArray().CopyTo(r, 14);
+    r[25] = flags; r[28] = 1; r[32] = (byte)name.Length;
+    name.CopyTo(r, 33);
+    return r;
+  }
+
+  // A volume of an ISO: its descriptor at sector base+16, the root directory at base+17 with one file at base+18.
+  static void IsoVolume(byte[] img, int baseSector, uint sectors, string file, byte[] data) {
+    const int S = 2048;
+    var pvd = new byte[S];
+    pvd[0] = 1; System.Text.Encoding.ASCII.GetBytes("CD001").CopyTo(pvd, 1); pvd[6] = 1;
+    BitConverter.GetBytes(sectors).CopyTo(pvd, 80); BitConverter.GetBytes(sectors).Reverse().ToArray().CopyTo(pvd, 84);
+    BitConverter.GetBytes((ushort)S).CopyTo(pvd, 128); BitConverter.GetBytes((ushort)S).Reverse().ToArray().CopyTo(pvd, 130);
+    IsoRecord(17, S, 2, new byte[] { 0 }).CopyTo(pvd, 156);
+    pvd.CopyTo(img, (baseSector + 16) * S);
+    var dir = new List<byte>();
+    dir.AddRange(IsoRecord(17, S, 2, new byte[] { 0 }));
+    dir.AddRange(IsoRecord(17, S, 2, new byte[] { 1 }));
+    dir.AddRange(IsoRecord(18, (uint)data.Length, 0, System.Text.Encoding.ASCII.GetBytes(file + ";1")));
+    dir.ToArray().CopyTo(img, (baseSector + 17) * S);
+    data.CopyTo(img, (baseSector + 18) * S);
+  }
+
+  // A dual-layer PS2 DVD (Gran Turismo 4): the second layer's files are in a volume of its own, found after the first.
+  static void TestDualLayerIso() {
+    const int S = 2048;
+    var img = new byte[23 * S];
+    byte[] a = System.Text.Encoding.ASCII.GetBytes("layer zero"), b = System.Text.Encoding.ASCII.GetBytes("layer one!");
+    IsoVolume(img, 0, 20, "A.BIN", a);    // sectors 0..19
+    IsoVolume(img, 4, 19, "B.BIN", b);    // its descriptor at sector 20, sectors counted from 4
+    string iso = Path.Combine(Temp(), "dual.iso");
+    File.WriteAllBytes(iso, img);
+    using (var s = File.OpenRead(iso)) {
+      var entries = GameInstall.Inventory(s, s.Length, "iso9660");
+      Equal("A.BIN,B.BIN", string.Join(",", entries.Select(e => e.Path).OrderBy(x => x)), "files of both layers");
+      var e1 = entries.Single(e => e.Path == "B.BIN");
+      Equal((long)22 * S, e1.Extents[0].Offset, "the second layer's file, at its absolute place in the image");
+      Equal((long)b.Length, e1.Size, "its size");
+    }
+    var single = img.Take(20 * S).ToArray();
+    using (var s = new MemoryStream(single))
+      Equal(1, GameInstall.Inventory(s, s.Length, "iso9660").Count, "a single-layer image");
+  }
+
+  // A game whose build stopped after its files were copied stays in the library with no disc, to resume the build.
+  static void TestLibraryKeepsCopiedGame() {
+    string home = Environment.GetEnvironmentVariable("PORT_LAUNCHER_HOME");
+    string root = FakeRecomp();
+    File.WriteAllText(Path.Combine(home, "recomps.txt"), "ps2recomp\t" + root + "\n");
+    var reg = RecompRegistry.Load(null);
+    var rc = reg.Installed["ps2recomp"];
+    Check(!Entries.Library(reg, new List<FoundDisc>(), null, null).Any(e => e.Game?.Id == "py"), "no disc and nothing copied: not listed");
+    File.WriteAllText(Path.Combine(root, "games", "py", "game-install-report.json"), "{\n  \"game\": \"Py Game\",\n  \"verified\": true,\n  \"files\": []\n}\n");
+    var e = Entries.Library(reg, new List<FoundDisc>(), null, null).FirstOrDefault(x => x.Game?.Id == "py");
+    Check(e != null, "files copied: listed");
+    Check(e.FilesReady && e.Disc == null, "with its files and no disc");
+    Equal(EntryState.HasDisc, e.State, "ready to build");
+  }
+
+  // A game taken out of the library stays out until it is shown again; its files are untouched.
+  static void TestHiddenGames() {
+    string home = Environment.GetEnvironmentVariable("PORT_LAUNCHER_HOME");
+    string root = FakeRecomp();
+    File.WriteAllText(Path.Combine(home, "recomps.txt"), "ps2recomp\t" + root + "\n");
+    var reg = RecompRegistry.Load(null);
+    var rc = reg.Installed["ps2recomp"];
+    var found = rc.Games.Select(g => new FoundDisc { Path = "/discs/" + g.Id + ".iso", Console = "ps2", Recomp = rc, Game = g, Label = g.Executables.First() }).ToList();
+    HiddenGames.Hide("ps2recomp/py");
+    try {
+      var keys = Entries.Library(reg, found, null, null).Select(e => e.Key).ToList();
+      Check(!keys.Contains("ps2recomp/py") && keys.Contains("ps2recomp/cmd"), "the removed game is not listed, the other one is");
+      Check(Directory.Exists(Path.Combine(root, "games", "py")), "its folder stays");
+      HiddenGames.Show("ps2recomp/py");
+      Check(Entries.Library(reg, found, null, null).Any(e => e.Key == "ps2recomp/py"), "shown again");
+    } finally { HiddenGames.Clear(); }
+  }
+
+  // Deleting a game: a port the player added goes whole; a repository game keeps its profile.
+  static void TestInstalledParts() {
+    string root = FakeRecomp();
+    var rc = Recomp.Load(root);
+    string own = Path.Combine(root, "games", "py");
+    Directory.CreateDirectory(Path.Combine(own, "build"));
+    Directory.CreateDirectory(Path.Combine(own, "game_files"));
+    File.WriteAllText(Path.Combine(own, "setup-log.txt"), "");
+    var parts = GameRemoval.InstalledParts(new GameEntry { Dir = own, Recomp = rc }).Select(Path.GetFileName).OrderBy(x => x).ToList();
+    Equal("build,game_files,setup-log.txt", string.Join(",", parts), "only what the install made");
+    string port = Path.Combine(rc.PortsDir, "SLUS-12345");
+    Directory.CreateDirectory(port);
+    var whole = GameRemoval.InstalledParts(new GameEntry { Dir = port, Recomp = rc });
+    Equal(1, whole.Count, "a port the player added");
+    Equal(Path.GetFullPath(port), whole[0], "its whole folder");
+  }
+
   // A PARAM.SFO with one TITLE entry.
   static byte[] Sfo(string title) {
     byte[] key = System.Text.Encoding.ASCII.GetBytes("TITLE\0\0\0"), value = new byte[128];

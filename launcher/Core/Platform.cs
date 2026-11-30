@@ -200,7 +200,8 @@ static class OS {
 // Desktop shortcuts that open the launcher on one game (Linux and macOS): a .desktop entry on Linux (in the
 // applications menu and on the desktop), a small AppleScript app on the macOS desktop.
 static class Shortcuts {
-  public static string Create(string name, string launcher, string args, string workDir) {
+  // icon: a square PNG of the game (its cover), or null for the launcher's own icon.
+  public static string Create(string name, string launcher, string args, string workDir, string icon = null) {
     string safe = new string((name ?? "Game").Select(c => Path.GetInvalidFileNameChars().Contains(c) || c == '/' ? '_' : c).ToArray());
     // Windows keeps its .lnk code in the Windows launcher (MainForm.CreateShortcut).
     if (OS.Windows) throw new PlatformNotSupportedException();
@@ -212,11 +213,12 @@ static class Shortcuts {
       string script = "do shell script \"" + open.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
       using (var p = Process.Start(new ProcessStartInfo("osacompile", "-o " + OS.Quote(file) + " -e " + OS.Quote(script)) { UseShellExecute = false, CreateNoWindow = true }))
         p?.WaitForExit(15000);
+      if (icon != null) MacIcon(file, icon);
       return file;
     }
     string text = "[Desktop Entry]\nType=Application\nName=" + name + "\nComment=Port launcher\n" +
                   "Exec=" + DesktopExec(launcher) + (string.IsNullOrEmpty(args) ? "" : " " + args) + "\n" +
-                  "Path=" + workDir + "\nIcon=" + LinuxIcon() + "\nTerminal=false\nCategories=Game;\n";
+                  "Path=" + workDir + "\nIcon=" + (icon != null && File.Exists(icon) ? icon : LinuxIcon()) + "\nTerminal=false\nCategories=Game;\n";
     string dataHome = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
     string apps = Path.Combine(!string.IsNullOrEmpty(dataHome) ? dataHome : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share"), "applications");
     string id = "port-launcher-" + new string(safe.Select(c => char.IsLetterOrDigit(c) ? char.ToLowerInvariant(c) : '-').ToArray()) + ".desktop";
@@ -234,6 +236,42 @@ static class Shortcuts {
       return onDesk;
     }
     return menu;
+  }
+
+  // macOS: the app's icon (Contents/Resources/applet.icns) made from the PNG with sips; the launcher's stays on failure.
+  static void MacIcon(string app, string png) {
+    try {
+      string icns = Path.Combine(app, "Contents", "Resources", "applet.icns");
+      string temp = icns + ".new.icns";
+      using (var p = Process.Start(new ProcessStartInfo("sips", "-s format icns " + OS.Quote(png) + " --out " + OS.Quote(temp)) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true })) {
+        p.StandardOutput.ReadToEnd(); p.WaitForExit(15000);
+        if (p.ExitCode != 0 || !File.Exists(temp)) return;
+      }
+      if (File.Exists(icns)) File.Delete(icns);
+      File.Move(temp, icns);
+      Process.Start(new ProcessStartInfo("touch", OS.Quote(app)) { UseShellExecute = false, CreateNoWindow = true })?.WaitForExit(5000);
+    } catch (Exception) { }
+  }
+
+  // Linux: the icon of the shortcuts this launcher made for a game ("--game <key>" in their Exec line). The
+  // shortcuts made before they had the game's picture get it this way.
+  public static void SetLinuxIcon(string key, string icon) {
+    if (OS.Windows || OS.Mac || icon == null) return;
+    string dataHome = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
+    string apps = Path.Combine(!string.IsNullOrEmpty(dataHome) ? dataHome : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share"), "applications");
+    foreach (string dir in new[] { apps, OS.DesktopDir }) {
+      try {
+        if (!Directory.Exists(dir)) continue;
+        foreach (string f in Directory.GetFiles(dir, "port-launcher-*.desktop")) {
+          var lines = File.ReadAllLines(f).ToList();
+          if (!lines.Any(l => l.StartsWith("Exec=") && (l.Contains("--game '" + key + "'") || l.Contains("--game " + key) || l.Contains("--game \"" + key + "\"")))) continue;
+          int i = lines.FindIndex(l => l.StartsWith("Icon="));
+          if (i >= 0 && lines[i] == "Icon=" + icon) continue;
+          if (i >= 0) lines[i] = "Icon=" + icon; else lines.Add("Icon=" + icon);
+          File.WriteAllText(f, string.Join("\n", lines) + "\n", new UTF8Encoding(false));
+        }
+      } catch (Exception) { }
+    }
   }
 
   // The launcher's own icon, installed by the Linux package next to the program (launcher.png), else a theme icon.

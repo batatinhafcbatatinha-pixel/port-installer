@@ -26,14 +26,15 @@ sealed partial class GameEntry {
   public bool NeedsRecomp;         // the console's recompiler is not on this PC yet
   public bool Unsupported;         // the recompiler has neither a profile nor a generic path for it
   public bool NoRuntime;           // Linux / macOS: the recompiler or the game has no version for this system yet
+  public bool FilesReady;          // not built yet, but the game files are already copied and checked (a build that stopped)
   public bool CoverDone;
 
-  public EntryState State => NoRuntime ? EntryState.NoRuntime : NeedsRecomp ? EntryState.NeedsRecomp : Unsupported ? EntryState.Unsupported : NoProfile ? EntryState.NoProfile : Installed ? EntryState.Ready : Disc != null ? EntryState.HasDisc : Dir == null ? EntryState.Kit : EntryState.NoDisc;
+  public EntryState State => NoRuntime ? EntryState.NoRuntime : NeedsRecomp ? EntryState.NeedsRecomp : Unsupported ? EntryState.Unsupported : NoProfile ? EntryState.NoProfile : Installed ? EntryState.Ready : Disc != null || FilesReady ? EntryState.HasDisc : Dir == null ? EntryState.Kit : EntryState.NoDisc;
   public string StateText {
     get {
       switch (State) {
         case EntryState.Ready: return L.T("Pronto para jogar", "Ready to play");
-        case EntryState.HasDisc: return L.T("Disco encontrado", "Disc found");
+        case EntryState.HasDisc: return Disc == null ? L.T("Arquivos copiados", "Files copied") : L.T("Disco encontrado", "Disc found");
         case EntryState.NoProfile: return L.T("Experimental", "Experimental");
         case EntryState.NeedsRecomp: return L.T("Baixar recompilador", "Get recompiler");
         case EntryState.Unsupported: return L.T("Ainda sem suporte", "Not supported yet");
@@ -59,19 +60,22 @@ static class Entries {
         var disc = found.FirstOrDefault(f => f.Game == g);
         bool installed = false;
         try { var c = g == current ? currentCfg : rc.ConfigFor(g); installed = c.Exe != null && File.Exists(Path.Combine(g.Dir, c.Exe)); } catch (Exception) { }
-        if (disc == null && !installed) continue;
+        bool filesReady = disc == null && !installed && FilesCopied(g.Dir);
+        if (disc == null && !installed && !filesReady) continue;
         string key = kv.Key + "/" + g.Id;
         seen.Add(key);
         string serial = Covers.Serial(disc?.Label) ?? g.Executables.Select(Covers.Serial).FirstOrDefault(x => x != null);
         entries.Add(new GameEntry { Key = key, Game = g, Recomp = rc, Known = registry.KnownFor(rc), Console = console, Name = g.Name,
-                                    Serial = serial ?? Short(g.Disc), Disc = disc?.Path, Dir = g.Dir, Installed = installed && g.Supported,
+                                    Serial = serial ?? Short(g.Disc), Disc = disc?.Path, Dir = g.Dir, Installed = installed && g.Supported, FilesReady = filesReady,
                                     Platform = Consoles.Short(console), NoRuntime = !g.Supported });
       }
     }
     foreach (var f in found.Where(f => f.Game == null)) {
       string key = "disc:" + f.Console + ":" + (f.Label ?? f.Path);
       if (!seen.Add(key)) continue;
-      string name = f.IsFolder ? new DirectoryInfo(f.Path).Name : Path.GetFileNameWithoutExtension(f.Path);
+      string package = f.IsFolder ? GameInstall.StfsPackage(f.Path) : null;   // Xbox Live Arcade: the package names its game
+      string name = (package != null ? GameInstall.StfsTitle(package) : null)
+                    ?? (f.IsFolder ? new DirectoryInfo(f.Path).Name : Path.GetFileNameWithoutExtension(f.Path));
       var known = registry.ForConsole(f.Console);
       bool generic = f.Recomp != null && f.Recomp.Generic != null && f.Label != null && Regex.IsMatch(f.Label, f.Recomp.LabelRegex, RegexOptions.IgnoreCase);
       bool noRuntime = f.Recomp != null ? !f.Recomp.Supported : known != null && !known.Supported;
@@ -79,7 +83,19 @@ static class Entries {
                                   Recomp = f.Recomp, Known = known, NeedsRecomp = f.Recomp == null, NoProfile = generic,
                                   Unsupported = f.Recomp != null && !generic, Platform = Consoles.Short(f.Console), NoRuntime = noRuntime });
     }
+    // Games the player took out of the library (Remove from the library) stay out.
+    var hidden = HiddenGames.Load();
+    if (hidden.Count > 0) entries.RemoveAll(x => hidden.Contains(x.Key));
     return entries;
+  }
+
+  // A game whose files the launcher already copied and checked (game-install-report.json, written at the end of the
+  // copy): the disc is not needed any more, so the game stays in the library even when its image is gone.
+  static bool FilesCopied(string dir) {
+    try {
+      string report = Path.Combine(dir, "game-install-report.json");
+      return File.Exists(report) && File.ReadAllText(report).Contains("\"verified\": true");
+    } catch (Exception) { return false; }
   }
 
   // "PlayStation 2 (SLUS-12345)" -> "SLUS-12345".
@@ -99,7 +115,7 @@ static class Texts {
     if (e.NoProfile) return L.T("RECOMPILAR", "RECOMPILE");
     switch (e.State) {
       case EntryState.Ready: return L.T("JOGAR", "PLAY");
-      case EntryState.HasDisc: return L.T("INSTALAR E MONTAR", "INSTALL AND BUILD");
+      case EntryState.HasDisc: return e.Disc == null ? L.T("CONTINUAR A MONTAGEM", "RESUME THE BUILD") : L.T("INSTALAR E MONTAR", "INSTALL AND BUILD");
       case EntryState.Kit: return L.T("INSTALAR", "INSTALL");
       default: return lib ? L.T("ESCOLHER O DISCO...", "CHOOSE THE DISC...") : L.T("INSTALAR", "INSTALL");
     }
@@ -132,7 +148,10 @@ static class Texts {
       case EntryState.Ready: return cfg.PcMenu
           ? L.T("No jogo, F1 (ou Back+Start no controle) abre as mesmas configurações do PC.", "In the game, F1 (or Back+Start on a controller) opens the same PC settings.")
           : L.T("As configurações de PC ficam em Configurar. No jogo: F10 desempenho, F11 tela cheia, F12 captura de tela.", "The PC settings are under Configure. In the game: F10 performance, F11 fullscreen, F12 screenshot.");
-      case EntryState.HasDisc: return L.T("O disco foi encontrado nas suas pastas. A montagem instala o que faltar, copia e confere os arquivos e compila o jogo; as etapas prontas são puladas depois.",
+      case EntryState.HasDisc: return e.Disc == null
+          ? L.T("Os arquivos do jogo já foram copiados e conferidos; o disco não é mais necessário. A montagem continua de onde parou.",
+                "The game files are already copied and checked; the disc is not needed any more. The build resumes where it stopped.")
+          : L.T("O disco foi encontrado nas suas pastas. A montagem instala o que faltar, copia e confere os arquivos e compila o jogo; as etapas prontas são puladas depois.",
                                           "The disc was found in your folders. The build installs what is missing, copies and checks the files and compiles the game; finished steps are skipped later.");
       case EntryState.Kit: return L.T($"O instalador baixa o kit do port (código-fonte), instala as ferramentas, pede o seu disco ({cfg.Disc}) e monta a versão para PC.",
                                       $"The installer downloads the port kit (source code), installs the tools, asks for your disc ({cfg.Disc}) and builds the PC version.");

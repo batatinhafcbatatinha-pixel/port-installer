@@ -76,10 +76,12 @@ sealed class PadView : Control {
     parts.Clear();
     var s = Pad.Style;
     if (s == PadStyle.Wheel) DrawWheel(g);
-    else if (s == PadStyle.Joystick) DrawRaw(g);
+    // A pad of no known model (a generic DualShock-like pad, say) is drawn as an Xbox 360 controller. One SDL cannot
+    // map yet keeps its numbered buttons and axes on the big view, where they are mapped by clicking.
+    else if (s == PadStyle.Joystick) { if (Mini) DrawXboxLike(g, PadStyle.Xbox360); else DrawRaw(g); }
     else if (Pads.PlayStation(s)) DrawPlayStation(g, s);
     else if (s == PadStyle.JoyCon) DrawJoyCon(g);
-    else DrawXboxLike(g, s);
+    else DrawXboxLike(g, s == PadStyle.Standard ? PadStyle.Xbox360 : s);
     if (!Mini && hover != null) {
       g.ResetTransform();
       string name = PartName(hover, Pad);

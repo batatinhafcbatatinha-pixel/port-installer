@@ -61,9 +61,7 @@ sealed partial class MainWindow : Window {
   LogTabs logs;
   LogTab job;                 // the tab of the job that makes the launcher busy (an install, a dependency, patches)
   ProgressLine progress;
-  Process running;
   CancellationTokenSource copying;   // the game files being copied from the disc (GameInstall, in this process)
-  bool runningSetup;
   List<FoundDisc> found = new List<FoundDisc>();
   CancellationTokenSource scanCancel;
   bool scanning;
@@ -95,7 +93,7 @@ sealed partial class MainWindow : Window {
     };
     emptyButton.Click += (s, e) => AddFolders();
     library.SelectionChanged += (s, e) => OnSelected();
-    library.Activated += (s, e) => { if (!Busy) PrimaryAction(); };
+    library.Activated += (s, e) => PrimaryAction();
     library.MenuRequested += (entry, at) => ShowGameMenu(library, at);
 
     menus = new Menus(this);
@@ -160,9 +158,9 @@ sealed partial class MainWindow : Window {
   }
 
   string TitleText() => Lib ? "Port launcher" : cfg.Game + " — Launcher";
-  bool Busy => copying != null || (running != null && !HasExited(running));
+  // Busy: a build or a game is running (the two can run together, each for its own game; see GameActions.cs).
+  bool Busy => Building || Playing;
   static bool HasExited(Process p) { try { return p.HasExited; } catch (Exception) { return true; } }
-  bool SetupRunning => copying != null || (Busy && runningSetup);
   GameEntry Current => library?.Selected;
   string GameExe => root == null || cfg.Exe == null ? null : Path.Combine(root, cfg.Exe);
   string IniPath => root == null || cfg.Ini == null ? null : Path.Combine(root, cfg.Ini);
@@ -385,14 +383,17 @@ sealed partial class MainWindow : Window {
     detailName.Text = e.Name;
     detailSub.Text = string.Join("   ·   ", new[] { e.Serial, e.Platform }.Where(x => !string.IsNullOrEmpty(x)));
     detailState.IsVisible = true;
-    detailState.Set(SetupRunning && current ? L.T("Instalando...", "Installing...") : Busy && current ? L.T("Em jogo", "Playing") : e.StateText,
-                    SetupRunning && current ? Look.Blue : e.StateColor);
+    bool building = IsBuilding(e), playing = IsPlaying(e);
+    detailState.Set(building ? L.T("Instalando...", "Installing...") : playing ? L.T("Em jogo", "Playing") : e.StateText,
+                    building ? Look.Blue : e.StateColor);
     detailPrimary.IsVisible = true;
     detailActions.IsVisible = true;
-    bool stoppable = Busy && current;
-    detailPrimary.Text = stoppable ? (SetupRunning ? L.T("PARAR A INSTALAÇÃO", "STOP THE SETUP") : L.T("FECHAR O JOGO", "CLOSE THE GAME")) : Texts.Primary(e, Lib);
+    bool stoppable = building || playing;
+    detailPrimary.Text = building ? L.T("PARAR A INSTALAÇÃO", "STOP THE SETUP") : playing ? L.T("FECHAR O JOGO", "CLOSE THE GAME") : Texts.Primary(e, Lib);
     detailPrimary.Kind = stoppable ? ButtonKind.Danger : e.State == EntryState.Ready ? ButtonKind.Primary : ButtonKind.Blue;
-    detailPrimary.IsEnabled = (!Busy || stoppable) && !e.NoRuntime;
+    // While one game builds another can be played (and the other way round); one build and one game at a time.
+    bool plays = current && Installed && e.State == EntryState.Ready;
+    detailPrimary.IsEnabled = (stoppable || (plays ? !Playing : !Building || e.NeedsRecomp || e.Unsupported)) && !e.NoRuntime;
     detailPrimary.InvalidateVisual();
     detailSettings.IsEnabled = current && !e.NoProfile && !e.NoRuntime;
     if (e.Disc != null) Fact(L.T("Disco", "Disc"), FileOf(e.Disc), e.Disc);
@@ -463,7 +464,7 @@ sealed partial class MainWindow : Window {
   LogTab StartJob(string key, string title, string step) {
     SetLogVisible(true);
     job = logs.Open(key, title);
-    job.Begin(step, StopRunning, L.T("Parar", "Stop"));
+    job.Begin(step, StopBuild, L.T("Parar", "Stop"));
     return job;
   }
 
@@ -572,6 +573,7 @@ sealed partial class MainWindow : Window {
           if (e == Current) detailCover.InvalidateVisual();
         });
       }
+      Dispatcher.UIThread.Post(() => { if (pass == coverPass) UpdateShortcutIcons(); });
     });
   }
 
@@ -600,7 +602,7 @@ sealed partial class MainWindow : Window {
 
   void OnSelected() {
     var e = Current;
-    if (e != null && Lib && !Busy) {
+    if (e != null && Lib) {
       recomp = e.Recomp;
       if (e.Game != null && e.Game != game) {
         try {
@@ -625,21 +627,23 @@ sealed partial class MainWindow : Window {
   // Enter / double-click / the panel's big button: whatever brings the game closer to playing.
   public async void PrimaryAction() {
     var e = Current;
-    if (e != null && Busy && IsCurrent(e)) { StopRunning(); return; }
-    if (e == null || Busy) return;
+    if (e == null) return;
+    if (IsBuilding(e)) { StopBuild(); return; }
+    if (IsPlaying(e)) { CloseGame(); return; }
     if (e.NoRuntime) { await Dialog.Info(this, e.Name, Texts.NoRuntimeNote(e)); return; }
     if (e.NeedsRecomp) { if (e.Known != null) DownloadRecomp(e.Known); return; }
     if (e.Unsupported) { await Dialog.Info(this, e.Name, Texts.DetailNote(e, cfg)); return; }
     if (e.NoProfile) { AddGenericPort(e.Disc, null); return; }
     if (!IsCurrent(e)) return;
-    if (Installed) { Play(); return; }
-    if (e.Disc != null || !Lib) { Install(e.Disc); return; }
+    if (Installed) { if (!Playing) Play(); return; }
+    if (Building) { await TellBuilding(); return; }
+    if (e.Disc != null || e.FilesReady || !Lib) { Install(e.Disc); return; }
     ChooseDisc(e);
   }
 
   public void PrimaryInstall() {
     var e = Current;
-    if (e == null || Busy) return;
+    if (e == null || Building || IsPlaying(e)) return;
     if (e.NeedsRecomp || e.Unsupported || e.NoRuntime) PrimaryAction();
     else if (e.NoProfile) AddGenericPort(e.Disc, null);
     else if (IsCurrent(e)) Install(e.Disc);
@@ -734,14 +738,14 @@ sealed partial class MainWindow : Window {
   // ------------------------------------------------------------------ discs
 
   public async void ChooseDisc(GameEntry forGame) {
-    if (Busy) return;
+    if (Building) { await TellBuilding(); return; }
     string file = await Pickers.File(this, forGame != null ? L.T("Disco de ", "Disc of ") + forGame.Name : L.T("Escolha a imagem do disco do jogo", "Choose the game's disc image"),
                                      L.T("Imagem de disco (*.iso)", "Disc image (*.iso)"), "*.iso");
     if (file != null) OpenDisc(file);
   }
 
   async void OpenDisc(string path) {
-    if (Busy) return;
+    if (Building) { await TellBuilding(); return; }
     if (!Lib) { Install(path); return; }
     string console = Consoles.Identify(path, out _);
     if (console == null) { await Dialog.Info(this, Title, L.T("Não reconheci este disco (PS2, Xbox, Xbox 360, PSP, dump de PS5 ou de Xbox One/Series). Imagens .iso precisam ter setores de 2048 bytes.", "This disc was not recognised (PS2, Xbox, Xbox 360, PSP or a PS5 dump). .iso images need 2048-byte sectors.")); return; }
@@ -763,6 +767,8 @@ sealed partial class MainWindow : Window {
             string.Join("\n", recomp.Games.Select(g => "•  " + g.Name + "  (" + g.Disc + ")")));
       return;
     }
+    HiddenGames.Show(registry.KnownFor(recomp)?.Id + "/" + match.Id);
+    BuildEntries();
     SelectGame(match.Id);
     if (game != match) return;
     var e = Current;
@@ -773,7 +779,8 @@ sealed partial class MainWindow : Window {
 
   async void AddGenericPort(string path, string boot) {
     if (Current != null && Current.Recomp != null && Current.Disc == path) recomp = Current.Recomp;
-    if (Busy || recomp == null || path == null || await WaitForRecomp(recomp)) return;
+    if (Building) { await TellBuilding(); return; }
+    if (recomp == null || path == null || await WaitForRecomp(recomp)) return;
     if (boot == null) recomp.Detect(path, out boot);
     if (boot == null) { await Dialog.Info(this, Title, L.T("Não foi possível ler este disco.", "This disc could not be read.")); return; }
     // No question here: the button already says what it does, and the recompilation starts at once.
@@ -790,11 +797,12 @@ sealed partial class MainWindow : Window {
     var e = Current;
     bool current = IsCurrent(e);
     if (current && !e.NoRuntime && e.Installed != Installed) { e.Installed = Installed; library.InvalidateVisual(); }
-    library.Locked = busy;
-    headOpen.IsEnabled = !busy;
+    library.Locked = false;
+    headOpen.IsEnabled = !Building;
     UpdateNav();
-    if (SetupRunning) statusLeft.Text = L.T("Instalando ", "Setting up ") + cfg.Game + L.T("... acompanhe no log. Pode demorar; deixe esta janela aberta.", "... follow it in the log. It takes a while; keep this window open.");
-    else if (busy) statusLeft.Text = L.T("Em jogo: ", "Playing: ") + cfg.Game + L.T(". O launcher volta quando o jogo fechar.", ". The launcher comes back when the game closes.");
+    if (IsBuilding(e)) statusLeft.Text = L.T("Instalando ", "Setting up ") + BuildName + L.T("... acompanhe no log. Enquanto isso dá para jogar outro jogo.", "... follow it in the log. You can play another game meanwhile.");
+    else if (IsPlaying(e)) statusLeft.Text = L.T("Em jogo: ", "Playing: ") + e.Name + L.T(". O launcher volta quando o jogo fechar.", ". The launcher comes back when the game closes.");
+    else if (Building && e != null && !(current && Installed)) statusLeft.Text = L.T("Montando ", "Building ") + BuildName + L.T(": uma montagem por vez. Os jogos prontos podem ser jogados.", ": one build at a time. Games that are ready can be played.");
     else if (e == null) statusLeft.Text = "";
     else if (e.NoRuntime) statusLeft.Text = L.T("Sem versão para ", "No version for ") + OS.Name + ": " + (e.Disc != null ? FileOf(e.Disc) : e.Name);
     else if (e.NeedsRecomp || e.Unsupported) statusLeft.Text = FileOf(e.Disc);
@@ -894,11 +902,11 @@ sealed partial class MainWindow : Window {
 
   // confirm: false starts without the question about what the setup is going to do (the Recompile button).
   public async void Install(string source = null, bool confirm = true) {
-    if (Busy) return;
+    if (Building) { await TellBuilding(); return; }
+    if (IsPlaying(Current)) return;
     if (Current != null && !IsCurrent(Current)) return;
     if (Current != null && Current.NoRuntime) { await Dialog.Info(this, Current.Name, Texts.NoRuntimeNote(Current)); return; }
     if (Lib && await WaitForRecomp(recomp)) return;
-    pendingSource = source;
     string target = root;
     if (target == null) {
       target = DefaultInstallFolder();
@@ -907,34 +915,41 @@ sealed partial class MainWindow : Window {
       target = Path.Combine(parent, RepoName);
     }
     if (confirm && !await Dialog.Ask(this, cfg.Game, Texts.InstallPlan(cfg, root == null, source, target), L.T("Instalar", "Install"), L.T("Cancelar", "Cancel"))) return;
-    StartJob("game:" + (Current?.Key ?? cfg.Game), cfg.Game, L.T("Preparando...", "Starting..."));
+    // The build keeps its game: the selection may move on while it runs.
+    var b = build = NewBuild(source);
+    pendingSource = null;
+    var entry = Current;
+    StartJob("game:" + b.Key, b.Cfg.Game, L.T("Preparando...", "Starting..."));
+    RefreshStatus();
     try {
-      if (root == null) {
+      if (b.Root == null) {
         Step(L.T("Baixando o kit do port...", "Downloading the port kit..."));
         string t = target;
-        root = await Task.Run(() => KitDownload.Fetch(cfg, t, AppendLog));
-        if (Current != null) Current.Dir = root;
+        b.Root = await Task.Run(() => KitDownload.Fetch(b.Cfg, t, AppendLog));
+        if (entry != null) entry.Dir = b.Root;
+        if (cfg == b.Cfg) root = b.Root;
       }
     } catch (Exception ex) {
       AppendLog(ex.Message);
+      build = null;
       EndJob(false, L.T("O download do kit falhou.", "Downloading the kit failed."));
       RefreshStatus();
       return;
     }
-    if (!await CopyGameFiles()) { RefreshStatus(); if (autoLog != null) FinishAuto(1); return; }
+    if (!await CopyGameFiles(b)) { build = null; RefreshStatus(); if (autoLog != null) FinishAuto(1); return; }
     RunSetup();
   }
 
   // The game files, copied and checked from the disc by the launcher itself before the setup runs (the setup then
   // finds them in place). Without a disc chosen yet, the launcher asks for it here.
-  async Task<bool> CopyGameFiles() {
-    if (!Runner.NeedsGameFiles(root)) return true;
-    string source = pendingSource;
+  async Task<bool> CopyGameFiles(BuildJob b) {
+    if (!Runner.NeedsGameFiles(b.Root)) return true;
+    string source = b.Source;
     if (source == null) {
-      source = await Pickers.File(this, L.T("Escolha o disco do jogo: ", "Choose the game's disc: ") + cfg.Disc, L.T("Imagem de disco (*.iso)", "Disc image (*.iso)"), "*.iso");
+      source = await Pickers.File(this, L.T("Escolha o disco do jogo: ", "Choose the game's disc: ") + b.Cfg.Disc, L.T("Imagem de disco (*.iso)", "Disc image (*.iso)"), "*.iso");
       if (source == null) { EndJob(false, L.T("Nenhum disco escolhido.", "No disc chosen.")); return false; }
     }
-    pendingSource = null;
+    b.Source = null;
     copying = new CancellationTokenSource();
     var token = copying.Token;
     RefreshStatus();
@@ -943,14 +958,14 @@ sealed partial class MainWindow : Window {
     AppendLog(L.T("== Arquivos do jogo (", "== Game files (") + source + ")");
     long shown = 0;
     try {
-      var result = await Task.Run(() => GameInstall.Install(source, root, Path.Combine(root, "installer.json"), AppendLog, (done, total) => {
+      var result = await Task.Run(() => GameInstall.Install(source, b.Root, Path.Combine(b.Root, "installer.json"), AppendLog, (done, total) => {
         long now = Environment.TickCount64;
         if (now - Interlocked.Read(ref shown) < 200 && done < total) return;
         Interlocked.Exchange(ref shown, now);
         copyTab?.SetStep(L.T("Copiando e conferindo os arquivos do jogo: ", "Copying and checking the game files: ") + (100 * done / Math.Max(1, total)) + "%");
       }, token));
       AppendLog(L.T("Arquivos do jogo copiados e conferidos.", "Game files copied and checked."));
-      if (result.CanDeleteSource && autoLog == null && await Dialog.Ask(this, cfg.Game,
+      if (result.CanDeleteSource && autoLog == null && await Dialog.Ask(this, b.Cfg.Game,
             L.T("Todos os arquivos foram conferidos e o jogo não precisa mais da imagem do disco.\n\nApagar permanentemente a ISO original?\n", "Every file was checked and the game no longer needs the disc image.\n\nPermanently delete the original ISO?\n") + result.Source,
             L.T("Apagar", "Delete"), L.T("Manter", "Keep"), true)) {
         try { GameInstall.DeleteSource(result); AppendLog(L.T("ISO original apagada.", "Original ISO deleted.")); }
@@ -970,15 +985,15 @@ sealed partial class MainWindow : Window {
 
   public void RunSetup(string only = null) {
     ProcessStartInfo psi;
-    try { psi = Runner.Setup(Lib ? recomp : null, cfg, root, only, pendingSource, AppendLog); }
-    catch (Exception ex) { AppendLog(ex.Message); EndJob(false, ex.Message); return; }
-    pendingSource = null;
+    var b = build ?? (build = NewBuild());
+    try { psi = Runner.Setup(Lib ? b.Recomp : null, b.Cfg, b.Root, only, b.Source, AppendLog); }
+    catch (Exception ex) { build = null; AppendLog(ex.Message); EndJob(false, ex.Message); RefreshStatus(); return; }
+    b.Source = null;
     var p = new Process { StartInfo = psi, EnableRaisingEvents = true };
     p.OutputDataReceived += (s, e) => AppendLog(e.Data);
     p.ErrorDataReceived += (s, e) => AppendLog(e.Data);
     p.Exited += (s, e) => Dispatcher.UIThread.Post(() => SetupFinished(p.ExitCode, only));
-    running = p;
-    runningSetup = true;
+    buildProc = p;
     Step(L.T("Preparando...", "Starting..."));
     AppendLog("$ " + psi.FileName + " " + psi.Arguments);
     try {
@@ -987,7 +1002,8 @@ sealed partial class MainWindow : Window {
       p.BeginOutputReadLine();
       p.BeginErrorReadLine();
     } catch (Exception ex) {
-      running = null;
+      build = null;
+      buildProc = null;
       AppendLog(ex.Message);
       EndJob(false, L.T("Não foi possível iniciar o setup.", "Could not start the setup."));
     }
@@ -995,43 +1011,40 @@ sealed partial class MainWindow : Window {
   }
 
   void SetupFinished(int code, string only) {
-    running = null;
-    runningSetup = false;
+    var b = build;
+    build = null;
+    buildProc = null;
     if (autoLog != null) Dispatcher.UIThread.Post(() => FinishAuto(code));
     if (only != null) {
       EndJob(code == 0, code == 0 ? L.T("Pronto.", "Done.") : L.T("Parou com erro. Veja o log (também em setup-log.txt).", "Stopped with an error. See the log (also in setup-log.txt)."));
       RefreshStatus();
       return;
     }
-    if (code == 0 && Installed) {
+    if (code == 0 && b != null && b.Installed) {
       EndJob(true, L.T("Pronto! O jogo está instalado.", "Done! The game is installed."));
-      if (Prefs.Bool("shortcut", true)) CreateShortcut();
+      if (Prefs.Bool("shortcut", true)) CreateShortcut(b);
     } else {
       EndJob(false, L.T("A instalação parou. Veja o log (também em setup-log.txt) e tente de novo: as etapas prontas são puladas.",
                         "Setup stopped. See the log (also in setup-log.txt) and try again: finished steps are skipped."));
     }
+    // The built game's entry (perhaps not the selected one any more) shows its new state.
+    if (Lib) BuildEntries();
     RefreshStatus();
   }
 
-  public async void StopRunning() {
-    if (!Busy) return;
-    bool setup = SetupRunning;
-    if (!await Dialog.Ask(this, Title, setup ? L.T("Parar agora? Dá para continuar depois: as etapas prontas são puladas.", "Stop now? You can continue later: finished steps are skipped.")
-                                             : L.T("Fechar o jogo agora? O que não foi salvo no jogo se perde.", "Close the game now? Anything not saved in the game is lost."),
-                          setup ? L.T("Parar", "Stop") : L.T("Fechar o jogo", "Close the game"), L.T("Continuar", "Keep going"), true)) return;
+  public async void StopBuild() {
+    if (!Building) return;
+    if (!await Dialog.Ask(this, BuildName, L.T("Parar agora? Dá para continuar depois: as etapas prontas são puladas.", "Stop now? You can continue later: finished steps are skipped."),
+                          L.T("Parar", "Stop"), L.T("Continuar", "Keep going"), true)) return;
     if (copying != null) { copying.Cancel(); return; }
-    if (running != null) OS.KillTree(running.Id);
+    if (buildProc != null) OS.KillTree(buildProc.Id);
   }
 
-  // The launcher itself is the shortcut target: it plays and keeps the settings at hand.
-  public void CreateShortcut() {
-    try {
-      string args = Lib && recomp != null && game != null ? "--game " + OS.Quote(registry.KnownFor(recomp)?.Id + "/" + game.Id) : "";
-      string file = Shortcuts.Create(cfg.Game, OS.ExePath, args, root);
-      AppendLog(L.T("Atalho: ", "Shortcut: ") + file);
-    } catch (Exception ex) {
-      AppendLog("Shortcut: " + ex.Message);
-    }
+  public async void CloseGame() {
+    if (!Playing) return;
+    if (!await Dialog.Ask(this, Title, L.T("Fechar o jogo agora? O que não foi salvo no jogo se perde.", "Close the game now? Anything not saved in the game is lost."),
+                          L.T("Fechar o jogo", "Close the game"), L.T("Continuar", "Keep going"), true)) return;
+    if (gameProc != null) OS.KillTree(gameProc.Id);
   }
 
   bool closingConfirmed;
@@ -1050,12 +1063,13 @@ sealed partial class MainWindow : Window {
     }
     if (!Busy) { LeavePage(); return; }
     e.Cancel = true;
-    bool stop = await Dialog.Ask(this, Title, SetupRunning ? L.T("A instalação ainda está rodando. Parar e fechar?", "Setup is still running. Stop it and close?")
+    bool stop = await Dialog.Ask(this, Title, Building ? L.T("A instalação ainda está rodando. Parar e fechar?", "Setup is still running. Stop it and close?")
                                                           : L.T("O jogo ainda está aberto. Fechar o jogo e o launcher?", "The game is still open. Close the game and the launcher?"),
                                  L.T("Parar e fechar", "Stop and close"), L.T("Voltar", "Back"), true);
     if (!stop) { Restart = false; return; }
     copying?.Cancel();
-    if (running != null) OS.KillTree(running.Id);
+    if (buildProc != null) OS.KillTree(buildProc.Id);
+    if (Playing) OS.KillTree(gameProc.Id);
     foreach (var c in recompJobs.Values.ToList()) c.Cancel();
     closingConfirmed = true;
     Close();
@@ -1064,14 +1078,16 @@ sealed partial class MainWindow : Window {
   // ------------------------------------------------------------------ play
 
   public void Play() {
-    if (!Installed || Busy || !IsCurrent(Current) || Current.NoRuntime) return;
+    if (!Installed || Playing || IsBuilding(Current) || !IsCurrent(Current) || Current.NoRuntime) return;
     var output = new StringBuilder();
     ProcessStartInfo psi = Runner.Play(cfg, root);
     var p = new Process { StartInfo = psi, EnableRaisingEvents = true };
     p.OutputDataReceived += (s, e) => { if (e.Data != null) lock (output) output.AppendLine(e.Data); };
     p.ErrorDataReceived += (s, e) => { if (e.Data != null) lock (output) output.AppendLine(e.Data); };
     p.Exited += (s, e) => Dispatcher.UIThread.Post(async () => {
-      running = null;
+      gameProc = null;
+      playingKey = null;
+      playingRecomp = null;
       WindowState = WindowState.Normal;
       Activate();
       if (p.ExitCode != 0) {
@@ -1082,14 +1098,15 @@ sealed partial class MainWindow : Window {
       }
       RefreshStatus();
     });
-    running = p;
-    runningSetup = false;
+    gameProc = p;
+    playingKey = Current.Key;
+    playingRecomp = recomp;
     try {
       p.Start();
       p.StandardInput.Close();
       p.BeginOutputReadLine();
       p.BeginErrorReadLine();
-    } catch (Exception ex) { running = null; AppendLog(ex.Message); RefreshStatus(); return; }
+    } catch (Exception ex) { gameProc = null; playingKey = null; AppendLog(ex.Message); RefreshStatus(); return; }
     WindowState = WindowState.Minimized;
     RefreshStatus();
   }
@@ -1138,18 +1155,19 @@ sealed partial class MainWindow : Window {
   // The actions on the selected game: the Game menu, the right-click menu and the panel's "More..." button.
   public List<MenuSpec> GameMenuItems() {
     var e = Current;
-    bool busy = Busy, selected = e != null, current = selected && IsCurrent(e), runnable = selected && !e.NoRuntime;
+    bool building = Building, selected = e != null, current = selected && IsCurrent(e), runnable = selected && !e.NoRuntime, mine = IsBuilding(e) || IsPlaying(e);
     var list = new List<MenuSpec>();
-    list.Add(new MenuSpec(L.T("Jogar", "Play"), Play) { Enabled = current && runnable && Installed && !busy, Bold = true, GestureText = "Enter" });
+    list.Add(new MenuSpec(L.T("Jogar", "Play"), Play) { Enabled = current && runnable && Installed && !Playing && !IsBuilding(e), Bold = true, GestureText = "Enter" });
     if (selected && e.NoProfile)
-      list.Add(new MenuSpec(L.T("Recompilar", "Recompile"), () => AddGenericPort(e.Disc, e.Serial == null ? null : e.Game?.Id)) { Enabled = !busy && runnable });
+      list.Add(new MenuSpec(L.T("Recompilar", "Recompile"), () => AddGenericPort(e.Disc, e.Serial == null ? null : e.Game?.Id)) { Enabled = !building && runnable });
     else
-      list.Add(new MenuSpec(Installed && current ? L.T("Reparar / atualizar", "Repair / update") : L.T("Instalar e montar", "Install and build"), () => Install(e?.Disc)) { Enabled = selected && runnable && !busy });
-    list.Add(new MenuSpec(SetupRunning ? L.T("Parar a instalação", "Stop the setup") : L.T("Fechar o jogo", "Close the game"), StopRunning) { Enabled = busy });
+      list.Add(new MenuSpec(Installed && current ? L.T("Reparar / atualizar", "Repair / update") : L.T("Instalar e montar", "Install and build"), () => Install(e?.Disc)) { Enabled = selected && runnable && !building && !IsPlaying(e) });
+    list.Add(new MenuSpec(L.T("Parar a instalação", "Stop the setup") + (building && !IsBuilding(e) ? "  (" + BuildName + ")" : ""), StopBuild) { Enabled = building });
+    list.Add(new MenuSpec(L.T("Fechar o jogo", "Close the game"), CloseGame) { Enabled = Playing });
     list.Add(MenuSpec.Separator);
-    list.Add(new MenuSpec(L.T("Escolher o disco deste jogo...", "Choose this game's disc..."), () => ChooseDisc(e)) { Enabled = selected && !busy && Lib && e.Game != null });
-    list.Add(new MenuSpec(L.T("Patches...", "Patches..."), () => ShowPatches(PatchKind.Patch)) { Enabled = selected && !busy && Lib && e.Game != null });
-    list.Add(new MenuSpec(L.T("Cheats...", "Cheats..."), () => ShowPatches(PatchKind.Cheat)) { Enabled = selected && !busy && Lib && e.Game != null });
+    list.Add(new MenuSpec(L.T("Escolher o disco deste jogo...", "Choose this game's disc..."), () => ChooseDisc(e)) { Enabled = selected && !building && Lib && e.Game != null });
+    list.Add(new MenuSpec(L.T("Patches...", "Patches..."), () => ShowPatches(PatchKind.Patch)) { Enabled = selected && !building && !IsPlaying(e) && Lib && e.Game != null });
+    list.Add(new MenuSpec(L.T("Cheats...", "Cheats..."), () => ShowPatches(PatchKind.Cheat)) { Enabled = selected && !building && !IsPlaying(e) && Lib && e.Game != null });
     list.Add(MenuSpec.Separator);
     list.Add(new MenuSpec(L.T("Escolher capa...", "Choose cover..."), ChooseCover) { Enabled = selected });
     list.Add(new MenuSpec(L.T("Remover capa escolhida", "Remove chosen cover"), ClearCover) { Enabled = selected && Covers.CustomFile(e.Key) != null });
@@ -1159,6 +1177,13 @@ sealed partial class MainWindow : Window {
     list.Add(new MenuSpec(L.T("Criar atalho na área de trabalho", "Create a desktop shortcut"), CreateShortcut) { Enabled = current && runnable && Installed });
     list.Add(new MenuSpec(L.T("Criar atalho ao terminar a instalação", "Create a shortcut when setup finishes"), null) { Check = Prefs.Bool("shortcut", true), Toggled = on => Prefs.Set("shortcut", on) });
     list.Add(MenuSpec.Separator);
+    if (Lib) {
+      list.Add(new MenuSpec(L.T("Remover da biblioteca", "Remove from the library"), () => RemoveFromLibrary(e)) { Enabled = selected && !mine });
+      list.Add(new MenuSpec(L.T("Apagar o jogo do PC...", "Delete the game from the PC..."), () => DeleteGame(e)) { Enabled = selected && !mine && (e.Disc != null || GameRemoval.InstalledParts(e).Count > 0) });
+      int hidden = HiddenGames.Load().Count;
+      if (hidden > 0) list.Add(new MenuSpec(L.T($"Mostrar jogos removidos ({hidden})", $"Show removed games ({hidden})"), ShowRemovedGames));
+      list.Add(MenuSpec.Separator);
+    }
     list.Add(new MenuSpec(L.T("Configurações do PC...", "PC settings..."), ShowSettings) { Enabled = current && runnable });
     return list;
   }

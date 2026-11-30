@@ -140,7 +140,7 @@ sealed partial class MainForm {
   internal async void UpdateRecomp(Recomp r, RecompNews news) {
     string id = registry?.KnownFor(r)?.Id ?? r?.Root;
     if (r == null || news?.Sha == null || recompJobs.ContainsKey(id)) return;
-    if (Busy && recomp == r) {
+    if (RecompInUse(r)) {
       Dialog.Info(this, r.Name, L.T($"Espere terminar a instalação (ou fechar o jogo) para atualizar o {r.Name}.", $"Wait for the setup to finish (or close the game) to update {r.Name}."));
       return;
     }
@@ -170,7 +170,7 @@ sealed partial class MainForm {
     if (IsDisposed) return;
     if (ok) {
       // The game in the panel follows its recompiler's new profiles; the others come back with the next scan.
-      if (!Busy && recomp == r) ReloadRecomp(game?.Id);
+      if (!RecompInUse(r) && recomp == r) ReloadRecomp(game?.Id);
       else { registry.Reload(r); Rescan(); }
     }
     RecompsChanged();
