@@ -1,6 +1,6 @@
 # Port launcher
 
-One launcher for every recompiler: add the folder with your discs, pick a game, **INSTALL AND BUILD**, **PLAY**.
+One launcher for every recompiler: add the folder with your discs, pick a game, recompile, play.
 It is used by [PS2Recomp](https://github.com/batatinhafcbatatinha-pixel/PS2Recomp),
 [PSPRecomp](https://github.com/batatinhafcbatatinha-pixel/PSPRecomp),
 [xboxrecomp](https://github.com/batatinhafcbatatinha-pixel/xboxrecomp),
@@ -20,11 +20,11 @@ Each recompiler's release ZIP also has `Launcher.exe` at its root.
 
 ## Use
 
-1. **ADD A GAME FOLDER** with your `.iso` images, extracted discs or dumps. The console and the game are recognised
+1. Add a game folder with your `.iso` images, extracted discs or dumps. The console and the game are recognised
    by themselves; a missing recompiler is offered for download.
-2. **INSTALL AND BUILD**: copies and checks the game files, then translates and compiles the game (one to several
+2. recompilation: copies and checks the game files, then translates and compiles the game (one to several
    hours the first time; finished steps are skipped later).
-3. **PLAY**. The **PC settings** tab holds resolution, frame rate, graphics and controls.
+3. Play. The PC settings tab holds resolution, frame rate, graphics and controls.
 
 **Patches and cheats** (Game menu) come from the emulator communities' repositories or any GitHub repository you
 add. **Updates** (Updates menu): *Stable* or *Nightly*.
