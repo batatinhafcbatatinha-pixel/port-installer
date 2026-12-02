@@ -1,5 +1,8 @@
 # Port launcher
 
+**English** | [Português (Brasil)](docs/README.pt-BR.md)
+
+
 One launcher for every recompiler: add the folder with your discs, pick a game, recompile, play.
 It is used by [PS2Recomp](https://github.com/batatinhafcbatatinha-pixel/PS2Recomp),
 [PSPRecomp](https://github.com/batatinhafcbatatinha-pixel/PSPRecomp),
