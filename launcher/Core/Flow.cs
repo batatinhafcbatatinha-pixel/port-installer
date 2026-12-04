@@ -564,7 +564,7 @@ static class PatchChoices {
   }
 
   // Saves the choice and writes the chosen entries next to the game (PS2: patches.pnach / cheats.pnach; PS5: the JSON
-  // patches in <game>/patches). loaded: the entries already read for one source (others are read again).
+  // patches in <game>/patches; PSP: the patch lists in <game>/patches.toml). loaded: the entries already read for one source (others are read again).
   public static void Apply(PatchGame game, PatchKind kind, string gameDir, List<PatchSource> sources, Dictionary<string, HashSet<string>> chosen,
                            PatchSource loadedSource, List<PatchEntry> loaded, string what) {
     string choiceFile = File(game, kind);
@@ -575,6 +575,7 @@ static class PatchChoices {
                   L.T("O launcher reescreve este arquivo.", "The launcher rewrites this file."));
     int count = 0;
     var json = new List<KeyValuePair<string, string>>();   // PS5: file name -> the patch's JSON text
+    var pspLists = new List<string>();                      // PSP: the chosen [[patches]] lists
     foreach (var src in sources) {
       if (!chosen.TryGetValue(src.Key, out var on) || on.Count == 0) continue;
       List<PatchEntry> all;
@@ -587,6 +588,8 @@ static class PatchChoices {
         ++count;
         if (game.Console == "ps5" && e.Supported && e.File.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
           json.Add(new KeyValuePair<string, string>(Regex.Replace(src.Repo, @"[^\w.-]", "_") + "-" + Path.GetFileName(e.File), string.Join("\n", e.Lines)));
+        if (game.Console == "psp" && e.Supported && e.File.EndsWith(".toml", StringComparison.OrdinalIgnoreCase))
+          pspLists.Add("# " + src.Repo + "/" + e.File + "\n" + string.Join("\n", e.Lines));
       }
     }
     string file = Path.Combine(gameDir, game.Console == "ps2" ? (kind == PatchKind.Patch ? "patches.pnach" : "cheats.pnach")
@@ -600,13 +603,20 @@ static class PatchChoices {
       if (json.Count > 0) Directory.CreateDirectory(dir);
       foreach (var kv in json) System.IO.File.WriteAllText(Path.Combine(dir, kv.Key), kv.Value, new UTF8Encoding(false));
     }
+    if (game.Console == "psp" && kind == PatchKind.Patch) {
+      // <game>/patches.toml: tools/pspport translates and compiles it in at the next play (only the touched units).
+      string list = Path.Combine(gameDir, "patches.toml");
+      if (pspLists.Count == 0) { if (System.IO.File.Exists(list)) System.IO.File.Delete(list); }
+      else System.IO.File.WriteAllText(list, "# " + L.T("Escolhidos no launcher; o launcher reescreve este arquivo.", "Chosen in the launcher; the launcher rewrites this file.") + "\n\n" +
+                                             string.Join("\n\n", pspLists) + "\n", new UTF8Encoding(false));
+    }
   }
 
   // PCSX2 names its patch files <serial>_<CRC of the boot executable>: the game as the patch repositories know it.
   // The game as its choice files name it, without reading the disc (no CRC): enough to Load its choices.
   public static PatchGame KeyOf(GameEntry e) {
     var g = new PatchGame { Console = e.Console, Serial = e.Serial, Name = e.Name };
-    if (e.Console == "ps5") g.TitleId = e.Serial;
+    if (e.Console == "ps5" || e.Console == "psp") g.TitleId = e.Serial;
     if (g.Serial == null && e.Console == "ps2" && e.Game != null) g.Serial = e.Game.Executables.Select(Covers.Serial).FirstOrDefault(x => x != null);
     return g;
   }
@@ -619,7 +629,7 @@ static class PatchChoices {
 
   public static PatchGame GameOf(GameEntry e) {
     var g = new PatchGame { Console = e.Console, Serial = e.Serial, Name = e.Name };
-    if (e.Console == "ps5") g.TitleId = e.Serial;
+    if (e.Console == "ps5" || e.Console == "psp") g.TitleId = e.Serial;
     if (e.Console == "ps2" && e.Game != null) {
       string boot = e.Game.Executables.FirstOrDefault(x => Covers.Serial(x) != null);
       if (boot != null) {

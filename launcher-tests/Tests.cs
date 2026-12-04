@@ -144,6 +144,22 @@ static class Tests {
 
   // ------------------------------------------------------------------ displays (Linux)
 
+  static void TestPspPatchList() {
+    string text = "# title: 60 fps\r\n# description: Removes a wait.\n# author: someone\n# version: TEST-12345, 1.00\n" +
+                  "# tested: here\n\n[[patches]]\naddress = 0x08804000\noriginal = 0x1000FFF7\nreplace = 0x00000000\n" +
+                  "name = \"frame wait\"\nenabled_by = \"Timing.FrameRate>30\"\n";
+    var e = PatchLibrary.PatchList(text, "psp/TEST-12345/60fps.toml");
+    Check(e != null && e.Supported, "a [[patches]] list is a supported entry");
+    Equal("60 fps", e.Title, "title comment");
+    Equal("someone", e.Author, "author comment");
+    Check(e.Description.Contains("Removes a wait.") && e.Description.Contains("TEST-12345, 1.00") && e.Description.Contains("here"),
+          "description, version and tested lines");
+    Check(e.Lines.Contains("enabled_by = \"Timing.FrameRate>30\""), "the list's lines are kept for patches.toml");
+    e = PatchLibrary.PatchList("[[patches]]\naddress = 0x08804000\nname = \"only a name\"\n", "x.toml");
+    Equal("only a name", e.Title, "without a title comment the first patch's name");
+    Check(PatchLibrary.PatchList("[[hooks]]\nguest_function = 1\n", "h.toml") == null, "no [[patches]] table: not a patch list");
+  }
+
   static void TestXrandr() {
 #if !NETFRAMEWORK
     string text = "Screen 0: minimum 320 x 200, current 2560 x 1080\n" +

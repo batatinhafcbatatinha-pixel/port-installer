@@ -599,12 +599,13 @@ sealed class PatchesWindow : StyledWindow {
     else note.Text = L.T("Nenhum repositório recomendado para este console. Adicione um.", "No recommended repository for this console. Add one.");
   }
 
-  bool Supported => game.Console == "ps2" || (game.Console == "ps5" && kind == PatchKind.Patch);
+  bool Supported => game.Console == "ps2" || ((game.Console == "ps5" || game.Console == "psp") && kind == PatchKind.Patch);
   PatchSource Source => sources.Count == 0 ? null : sources[sourceBox.Selected?.Value ?? 0];
 
   string CountText() {
     int n = chosen.Values.Sum(x => x.Count);
     if (n == 0) return L.T("Nada escolhido.", "Nothing chosen.");
+    if (game.Console == "psp") return L.T($"{n} escolhido(s). Entram na próxima vez que o jogo abrir: o jogo é traduzido de novo e só o que o patch muda é recompilado (alguns minutos). Códigos CWCheat ainda não são aplicados.", $"{n} chosen. They go in the next time the game starts: the game is translated again and only what the patch changes is recompiled (a few minutes). CWCheat codes are not applied yet.");
     if (game.Console == "ps5") return L.T($"{n} escolhido(s). Valem na próxima vez que o jogo abrir; arquivos que o recompilador não lê são ignorados.", $"{n} chosen. They apply the next time the game starts; files the recompiler does not read are ignored.");
     return L.T($"{n} escolhido(s). Aplicar recompila só as funções alteradas (segundos).", $"{n} chosen. Apply recompiles only the changed functions (seconds).");
   }

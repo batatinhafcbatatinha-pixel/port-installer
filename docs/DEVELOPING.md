@@ -138,6 +138,9 @@ retranslates only that function into a small library (seconds, no rebuild), the 
 makes at boot or every frame. For PS5 games the patches of
 [recomp-patches](https://github.com/batatinhafcbatatinha-pixel/recomp-patches) (our own, JSON) are written to the
 game's `patches` folder and AnyPS5's `tools/ps5port` applies them to the converted modules when the game starts.
+For PSP games the recomp-patches lists (`psp/<disc id>/*.toml`, `[[patches]]` tables, `PatchLibrary.PatchList`) are
+joined into the game's `patches.toml`; PSPRecomp's `tools/pspport play` sees the change (the list, or a setting a
+patch depends on) and translates and compiles it in before starting. CWCheat codes are listed, not applied.
 Other recompilers keep the choice until they apply it.
 
 ## Linux and macOS internals

@@ -26,6 +26,7 @@ sealed class PatchSource {
   public static readonly PatchSource[] Recommended = {
     new PatchSource { Name = "recomp-patches (feitos para os recompiladores)", Repo = "batatinhafcbatatinha-pixel/recomp-patches", Folder = "ps2", Console = "ps2", Format = "pnach", Kind = PatchKind.Patch, Builtin = true },
     new PatchSource { Name = "recomp-patches (feitos para os recompiladores)", Repo = "batatinhafcbatatinha-pixel/recomp-patches", Folder = "ps5", Console = "ps5", Format = "files", Kind = PatchKind.Patch, Builtin = true },
+    new PatchSource { Name = "recomp-patches (feitos para os recompiladores)", Repo = "batatinhafcbatatinha-pixel/recomp-patches", Folder = "psp", Console = "psp", Format = "files", Kind = PatchKind.Patch, Builtin = true },
     new PatchSource { Name = "PCSX2 patches (widescreen, 60 fps, sem entrelaçamento)", Repo = "PCSX2/pcsx2_patches", Folder = "patches", Console = "ps2", Format = "pnach", Kind = PatchKind.Patch, Builtin = true },
     new PatchSource { Name = "CWCheat Database Plus (PPSSPP)", Repo = "Saramagrean/CWCheat-Database-Plus-", Branch = "master", Folder = "cheat.db", Console = "psp", Format = "cwcheat", Kind = PatchKind.Cheat, Builtin = true },
     new PatchSource { Name = "CWCheat Database Plus: códigos de FPS e câmera", Repo = "Saramagrean/CWCheat-Database-Plus-", Branch = "master", Folder = "cheat.db", Console = "psp", Format = "cwcheat", Kind = PatchKind.Patch, Builtin = true },
@@ -226,7 +227,9 @@ static class PatchLibrary {
   }
 
   // The game's files. JSON files in the recomp-patches format (a "writes" list; its FORMAT.md) are patches the
-  // recompiler applies (AnyPS5: tools/ps5port, at play); other formats are listed to open on GitHub.
+  // recompiler applies (AnyPS5: tools/ps5port, at play). PSPRecomp patch lists (.toml with [[patches]] tables, read
+  // by psp_recomp when it translates the game) are applied by tools/pspport at play. Other formats are listed to open
+  // on GitHub.
   static List<PatchEntry> FileList(PatchSource source, PatchGame game, out string note) {
     var files = source.Files();
     var chosen = new List<string>();
@@ -250,12 +253,42 @@ static class PatchLibrary {
           }
         } catch (Exception) { }
       }
+      if (entry == null && f.EndsWith(".toml", StringComparison.OrdinalIgnoreCase) && chosen.Count <= 40) {
+        try { entry = PatchList(source.Raw(f), f); } catch (Exception) { }
+      }
       list.Add(entry ?? new PatchEntry { Title = Path.GetFileName(f), Description = f, File = f, Supported = false });
     }
     note = chosen.Count == 0 ? L.T("Nenhum arquivo deste jogo no repositório.", "No file for this game in the repository.")
          : list.Any(e => e.Supported) ? L.T($"{list.Count(e => e.Supported)} patch(es) para {game.TitleId ?? game.Name}.", $"{list.Count(e => e.Supported)} patch(es) for {game.TitleId ?? game.Name}.")
          : L.T("Arquivos encontrados (este recompilador ainda não lê este formato).", "Files found (this recompiler does not read this format yet).");
     return list;
+  }
+
+  // A PSPRecomp patch list: [[patches]] tables (address, original, replace, name, enabled_by). The texts shown to the
+  // player are "# key: value" comment lines (title, description, author, version, tested); without a title the first
+  // patch's name is used.
+  internal static PatchEntry PatchList(string text, string file) {
+    var lines = text.Replace("\r", "").Split('\n');
+    if (!lines.Any(l => l.Trim() == "[[patches]]")) return null;
+    var info = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    foreach (string l in lines) {
+      var m = Regex.Match(l, @"^#\s*(title|description|author|version|tested)\s*:\s*(.+)$", RegexOptions.IgnoreCase);
+      if (m.Success && !info.ContainsKey(m.Groups[1].Value)) info[m.Groups[1].Value] = m.Groups[2].Value.Trim();
+    }
+    string title = info.TryGetValue("title", out var t) ? t : null;
+    if (title == null) {
+      var m = Regex.Match(text, @"^\s*name\s*=\s*""([^""]+)""", RegexOptions.Multiline);
+      title = m.Success ? m.Groups[1].Value : Path.GetFileNameWithoutExtension(file);
+    }
+    var entry = new PatchEntry {
+      Title = title, File = file, Supported = true, Author = info.TryGetValue("author", out var a) ? a : null,
+      Description = string.Join("\n", new[] {
+        info.TryGetValue("description", out var d) ? d : "",
+        info.TryGetValue("version", out var v) ? L.T("Versão do jogo: ", "Game version: ") + v : "",
+        info.TryGetValue("tested", out var te) ? L.T("Testado: ", "Tested: ") + te : "" }.Where(x => x.Length > 0)),
+    };
+    entry.Lines.AddRange(lines);
+    return entry;
   }
 
   // Files whose name holds every word of the game's name (3+ letters).
