@@ -15,7 +15,7 @@
     "console": "xbox",
     "name": "xboxrecomp (Xbox original)",
     "repo": "batatinhafcbatatinha-pixel/xboxrecomp",
-    "branch": "ports",
+    "branch": "main",
     "folder": "xboxrecomp",
     "pt": "Jogos do Xbox original recompilados para PC (pasta games/ do repositório).",
     "en": "Original Xbox games recompiled for PC (the repository's games/ folder)."
