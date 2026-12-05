@@ -158,6 +158,38 @@ class InstallerTests(unittest.TestCase):
         entries = inventory(io.BytesIO(blob), len(blob), 'iso9660')
         self.assertEqual([(e.path, e.size) for e in entries], [('GAME.ELF', len(PAYLOAD))])
 
+    def test_layout_dual_layer_and_name_terminator(self):
+        # A folder bigger than one DVD layer: the root file that crosses the limit starts layer 1, which opens with
+        # its own volume descriptor (16 sectors in) listing it with an LSN counted from the layer start.
+        sector = 2048
+        entries = [Entry('A.BIN', 2000000 * sector, []), Entry('B.BIN', 400000 * sector, [])]
+        text, metadata = build_layout(entries)
+        rows = [line.split('\t') for line in text.decode().splitlines()[1:]]
+        meta = {int(start) // sector: (int(length), int(position)) for start, length, position, name in rows
+                if name == '.disc/metadata.bin'}
+        files = {name: int(start) // sector for start, length, position, name in rows if name != '.disc/metadata.bin'}
+
+        def sector_at(lsn):
+            length, position = meta[lsn]
+            return metadata[position:position + sector]
+
+        pvd = sector_at(16)
+        layer1 = struct.unpack_from('<I', pvd, 80)[0]
+        self.assertLess(files['A.BIN'], layer1)
+        self.assertGreater(files['B.BIN'], layer1)
+        pvd1 = sector_at(layer1 + 16)
+        self.assertEqual(pvd1[:6], b'\x01CD001')
+        root = struct.unpack_from('<I', pvd1, 158)[0]
+        directory = sector_at(layer1 + root)
+        offset = directory[0] + directory[directory[0]]  # skip the self and parent records
+        size, lsn = directory[offset], struct.unpack_from('<I', directory, offset + 2)[0]
+        name_length = directory[offset + 32]
+        self.assertEqual(directory[offset + 33:offset + 33 + name_length], b'B.BIN;1')
+        self.assertEqual(lsn, files['B.BIN'] - layer1)
+        # Names compare as C strings: a 0 byte follows each identifier.
+        self.assertEqual(directory[offset + 33 + name_length], 0)
+        self.assertEqual(size % 2, 0)
+
     def test_cancel_during_copy_leaves_no_partial_file(self):
         event = threading.Event()
         def emit(item):
